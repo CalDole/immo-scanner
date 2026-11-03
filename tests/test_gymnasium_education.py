@@ -5,8 +5,10 @@ import pytest
 
 from immo_scanner.reference.gymnasium_education import (
     INDICATOR,
+    PASS_INDICATOR,
     TYPE_INDICATOR,
     weighted_abi_rows,
+    weighted_pass_rate_rows,
     weighted_type_level_rows,
 )
 
@@ -96,6 +98,47 @@ def test_weighted_abi_rows_ignores_schools_without_an_average():
 
     assert rows[0]["value"] == 2.0
     assert "1 nearest" in rows[0]["label"]
+
+
+def test_weighted_pass_rate_rows_uses_published_rates_of_the_nearest_schools():
+    areas = pd.DataFrame([{"plr_id": "01010101", "x": 0.0, "y": 0.0}])
+    schools = pd.DataFrame(
+        [
+            {
+                "name": "Unpublished",
+                "x": 0.0,
+                "y": 0.0,
+                "abi_pass_rate_pct": None,
+                "abi_pass_rate_year": pd.NA,
+                "school_type": "gymnasium",
+            },
+            *[
+                {
+                    "name": f"School {i}",
+                    "x": i * 1_000.0,
+                    "y": 0.0,
+                    "abi_pass_rate_pct": rate,
+                    "abi_pass_rate_year": "2024",
+                    "school_type": "gymnasium" if i % 2 == 0 else "sekundarschule",
+                }
+                for i, rate in enumerate([90, 80, 70, 60, 50, 40, 10], start=1)
+            ],
+        ]
+    )
+
+    rows = weighted_pass_rate_rows(areas, schools)
+
+    weights = [math.exp(-distance / 3_000) for distance in range(1_000, 7_000, 1_000)]
+    expected = sum(
+        weight * rate
+        for weight, rate in zip(weights, [90, 80, 70, 60, 50, 40], strict=True)
+    ) / sum(weights)
+    assert len(rows) == 1
+    assert rows[0]["indicator"] == PASS_INDICATOR
+    assert rows[0]["unit"] == "pct"
+    assert rows[0]["value"] == pytest.approx(round(expected, 2))
+    assert rows[0]["ref_date"] == "2024"
+    assert "6 nearest" in rows[0]["label"]
 
 
 def test_weighted_type_level_rows_uses_the_raw_stufe():

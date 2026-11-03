@@ -53,7 +53,14 @@ class Browser:
     def pause(self) -> None:
         time.sleep(random.uniform(self.settings.crawl_delay_min, self.settings.crawl_delay_max))
 
-    def goto(self, url: str, wait_for: str | None = None, timeout_ms: int = 45_000) -> str:
+    def goto(
+        self,
+        url: str,
+        wait_for: str | None = None,
+        timeout_ms: int = 45_000,
+        *,
+        read_content: bool = True,
+    ) -> str:
         self.pause()
         log.debug("Browser GET %s", url)
         self.page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
@@ -63,6 +70,8 @@ class Browser:
             except Exception:
                 log.warning("Selector %r did not appear on %s", wait_for, url)
         self.accept_cookies()
+        if not read_content:
+            return ""
         return self.page.content()
 
     def fetch_html(self, url: str) -> str:

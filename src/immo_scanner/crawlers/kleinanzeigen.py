@@ -86,7 +86,8 @@ def parse_search_page(html: str) -> tuple[list[ListingData], bool]:
         for article in tree.css("article[data-adid]")
         if (item := parse_article(article)) is not None
     ]
-    has_next = tree.css_first('a[aria-label="Nächste"]') is not None
+    # Later pages are spans with title="Nächste" (data-url), not links.
+    has_next = tree.css_first('[aria-label="Nächste"], [title="Nächste"]') is not None
     return listings, has_next
 
 

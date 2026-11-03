@@ -2,12 +2,51 @@
 
 import pandas as pd
 import streamlit as st
-from filter_memory import FilterMemory, covers_full_span, slider_ceiling
-
-from immo_scanner.explore.data import titles_are_rohling
+from filter_memory import (
+    FilterMemory,
+    _restore_slider,
+    clamp_limit,
+    clamp_span,
+    covers_full_span,
+    slider_ceiling,
+)
 
 # Certificate order. A++ is kept distinct from A+ when a portal stores it that way.
 ENERGY_CLASS_ORDER = ("A++", "A+", "A", "B", "C", "D", "E", "F", "G", "H")
+
+
+def listing_filter_key(column: str) -> str:
+    """Session key for a sidebar slider that is not stored in the Flats cookie."""
+    return f"listing_filter_{column}"
+
+
+def median_label(label: str, values: pd.Series, step: float, *, whole: bool = False) -> str:
+    """Slider label with the median of the values that set its ends."""
+    median = float(values.median())
+    return f"{label} · Median {_format_median(median, step, whole=whole)}"
+
+
+def _format_median(value: float, step: float, *, whole: bool) -> str:
+    if whole or step >= 1:
+        return f"{value:,.0f}"
+    return f"{value:,.{_decimal_places(step)}f}"
+
+
+def _decimal_places(step: float) -> int:
+    text = f"{step:.10f}".rstrip("0").rstrip(".")
+    if "." not in text:
+        return 0
+    return len(text.split(".", 1)[1])
+
+
+def _slider_values(frame: pd.DataFrame, column: str) -> pd.Series | None:
+    """Numbers that set a slider's ends. Empty and missing columns have none."""
+    if column not in frame.columns:
+        return None
+    values = frame[column].dropna()
+    if values.empty:
+        return None
+    return values
 
 
 def range_filter(
@@ -19,11 +58,13 @@ def range_filter(
     whole: bool = False,
     memory: FilterMemory | None = None,
     help: str | None = None,
+    base: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    if column not in df.columns:
-        return df
-    values = df[column].dropna()
-    if values.empty:
+    # Ends come from `base` (the unfiltered listings) when the caller has one.
+    # Measuring them on `df` moves the ends every time an earlier filter changes
+    # the rows, and Streamlit then remounts the slider at its default.
+    values = _slider_values(df if base is None else base, column)
+    if values is None:
         return df
     if whole:
         low, high = int(values.min()), int(values.max())
@@ -33,10 +74,16 @@ def range_filter(
         step_value = step
     if low == high:
         return df
+    shown = median_label(label, values, float(step_value), whole=whole)
     if memory is None:
-        selected = st.sidebar.slider(label, low, high, (low, high), step=step_value, help=help)
+        key = listing_filter_key(column)
+        raw = st.session_state[key] if key in st.session_state else (low, high)
+        chosen = clamp_span(raw, low, high, step_value, whole=whole)
+        selected = _restore_slider(shown, low, high, chosen, step_value, key, help)
     else:
-        selected = memory.span(label, column, low, high, step_value, whole=whole, help=help)
+        selected = memory.span(shown, column, low, high, step_value, whole=whole, help=help)
+    if column not in df.columns or df[column].dropna().empty:
+        return df
     if covers_full_span(selected, low, high, step_value):
         return df
     return df[df[column].between(*selected)]
@@ -57,12 +104,20 @@ def bathroom_toilet_counts(frame: pd.DataFrame) -> pd.Series:
 
 
 def filter_bathrooms_toilets(
-    frame: pd.DataFrame, memory: FilterMemory | None = None
+    frame: pd.DataFrame,
+    memory: FilterMemory | None = None,
+    base: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Range slider for bathrooms plus a stated guest toilet (Gäste-WC)."""
     counts = bathroom_toilet_counts(frame)
-    if counts.dropna().empty:
-        return frame
+    if base is None:
+        tagged_base = None
+        if counts.dropna().empty:
+            return frame
+    else:
+        tagged_base = base.assign(bathrooms_toilets=bathroom_toilet_counts(base))
+        if _slider_values(tagged_base, "bathrooms_toilets") is None:
+            return frame
     tagged = frame.assign(bathrooms_toilets=counts)
     kept = range_filter(
         tagged,
@@ -71,6 +126,7 @@ def filter_bathrooms_toilets(
         0.5,
         memory=memory,
         help="Bathrooms, plus one when the listing has a guest toilet (Gäste-WC).",
+        base=tagged_base,
     )
     return frame.loc[kept.index]
 
@@ -170,40 +226,59 @@ def max_filter(
     label: str,
     step: float,
     memory: FilterMemory | None = None,
+    base: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    if column not in df.columns:
-        return df
-    values = df[column].dropna()
-    if values.empty:
+    values = _slider_values(df if base is None else base, column)
+    if values is None:
         return df
     # The slider ends on a step, so its default is the right-hand end. That end
     # means no limit: a listing past it still passes until the user moves the thumb down.
+    # The end is the unfiltered maximum. A maximum taken from the rows an earlier
+    # filter left behind jumps as those filters change, and the thumb then resets.
     high = slider_ceiling(float(values.max()), step)
     if high <= 0:
         return df
+    shown = median_label(label, values, step)
     if memory is None:
-        limit = st.sidebar.slider(label, 0.0, high, high, step=step)
+        key = listing_filter_key(column)
+        raw = st.session_state[key] if key in st.session_state else high
+        chosen = clamp_limit(raw, high, step)
+        limit = float(_restore_slider(shown, 0.0, high, chosen, step, key))
     else:
-        limit = memory.limit(label, column, high, step)
-    if limit >= high:
+        limit = memory.limit(shown, column, high, step)
+    if column not in df.columns or df[column].dropna().empty or limit >= high:
         return df
     return df[df[column] <= limit]
 
 
 OUTDATED_FILTER = "hide_outdated"
-OUTDATED_LABEL = "Hide outdated listings"
-OUTDATED_HELP = "Leave out listings that are no longer available on the source site."
+OUTDATED_LABEL = "Hide deactivated / removed listings"
+OUTDATED_HELP = (
+    "Leave out listings ThinkImmo marks as deactivated, and listings that are "
+    "no longer on the source site."
+)
 
 
 def exclude_outdated(frame: pd.DataFrame) -> pd.DataFrame:
-    """Drop listings the source site no longer carries (`status` removed)."""
-    if frame.empty or "status" not in frame.columns:
+    """Drop deactivated listings and listings the source site no longer carries.
+
+    `status` "removed" is a listing the crawl no longer sees. `thinkimmo_active`
+    false is a listing ThinkImmo marks as deactivated. A missing flag stays.
+    """
+    if frame.empty:
         return frame
-    return frame.loc[~frame["status"].eq("removed")]
+    gone = pd.Series(False, index=frame.index)
+    if "status" in frame.columns:
+        gone = gone | frame["status"].eq("removed").fillna(False)
+    if "thinkimmo_active" in frame.columns:
+        gone = gone | frame["thinkimmo_active"].eq(False).fillna(False)
+    if not bool(gone.any()):
+        return frame
+    return frame.loc[~gone]
 
 
 def hide_outdated_selected(memory: FilterMemory | None = None) -> bool:
-    """Whether outdated listings should be left out, before the checkbox is drawn.
+    """Whether deactivated and removed listings should be left out, before the checkbox is drawn.
 
     The filter is on unless this session or the saved Flats cookie turned it off.
     Call this before loading so switching it off actually brings removed rows in.
@@ -226,13 +301,19 @@ def apply_listing_filters(
 ) -> pd.DataFrame:
     """Narrow listings with the Flats sidebar controls.
 
-    "Hide outdated listings" is on by default. Callers that can load removed rows
-    should use ``hide_outdated_selected`` for that load, so switching the filter
-    off shows listings that are no longer on the source site.
+    "Hide deactivated / removed listings" is on by default. Callers that can load
+    removed rows should use ``hide_outdated_selected`` for that load, so switching
+    the filter off shows listings that are deactivated or no longer on the source site.
     Pass ``memory`` on the Flats page so those controls are restored from the browser cookie.
+
+    Slider ends are measured after the outdated checkbox and before the other
+    controls narrow the rows. Commute time and distance to S/U-Bahn are max
+    sliders at the bottom of the sidebar; an earlier filter would otherwise
+    change their maximum and the thumb would jump back to zero or to that new end.
     """
     if _hide_outdated_checkbox(memory):
         df = exclude_outdated(df)
+    base = df
 
     search = _text("Search title / address", "search", memory).strip()
     if search:
@@ -256,6 +337,7 @@ def apply_listing_filters(
         0.5,
         memory=memory,
         help="Share of Planungsraum residents who are German citizens (MSS, 31.12.2024).",
+        base=base,
     )
     df = range_filter(
         df,
@@ -264,6 +346,7 @@ def apply_listing_filters(
         0.5,
         memory=memory,
         help="Share of Planungsraum residents with a migration background (A I 16).",
+        base=base,
     )
     df = range_filter(
         df,
@@ -275,6 +358,19 @@ def apply_listing_filters(
             "Share of Planungsraum residents with a migration background from "
             "Islamic countries (OIC)."
         ),
+        base=base,
+    )
+    df = range_filter(
+        df,
+        "agh_vote_afd",
+        "AfD vote (%)",
+        0.5,
+        memory=memory,
+        help=(
+            "AfD share of valid votes in the listing's Abgeordnetenhaus 2026 "
+            "voting district."
+        ),
+        base=base,
     )
     df = range_filter(
         df,
@@ -286,6 +382,7 @@ def apply_listing_filters(
             "Street- and station-placed incidents per 1,000 residents per year, "
             "over the last three years."
         ),
+        base=base,
     )
     df = range_filter(
         df,
@@ -297,6 +394,7 @@ def apply_listing_filters(
             "Distance-weighted Schultypisierungsstufe of nearby schools. "
             "1 is the lightest load, 7 the heaviest."
         ),
+        base=base,
     )
     df = range_filter(
         df,
@@ -308,6 +406,7 @@ def apply_listing_filters(
             "Distance-weighted Abitur average of nearby schools, on the Gymnasium scale. "
             "1.0 is the best grade."
         ),
+        base=base,
     )
     df = range_filter(
         df,
@@ -316,19 +415,26 @@ def apply_listing_filters(
         1.0,
         memory=memory,
         help="Published Abitur pass rate of the nearest Gymnasium.",
+        base=base,
     )
 
-    df = range_filter(df, "price", "Price (EUR)", 10_000.0, memory=memory)
-    df = range_filter(df, "price_per_m2", "Price per m² (EUR)", 100.0, memory=memory)
-    df = range_filter(df, "living_area", "Living area (m²)", 1.0, memory=memory)
-    df = range_filter(df, "rooms", "Rooms", 0.5, memory=memory)
-    df = filter_bathrooms_toilets(df, memory)
+    df = range_filter(df, "price", "Price (EUR)", 10_000.0, memory=memory, base=base)
+    df = range_filter(df, "price_per_m2", "Price per m² (EUR)", 100.0, memory=memory, base=base)
+    df = range_filter(df, "living_area", "Living area (m²)", 1.0, memory=memory, base=base)
+    df = range_filter(df, "rooms", "Rooms", 0.5, memory=memory, base=base)
+    df = filter_bathrooms_toilets(df, memory, base)
     df = range_filter(
-        df, "building_age_years", "Building age (years)", 1.0, whole=True, memory=memory
+        df,
+        "building_age_years",
+        "Building age (years)",
+        1.0,
+        whole=True,
+        memory=memory,
+        base=base,
     )
     df = energy_class_filter(df, memory)
     df = area_filter(df, "energy_source", "Energy source", memory)
-    df = max_filter(df, "commute_minutes", "Max commute (minutes)", 5.0, memory)
+    df = max_filter(df, "commute_minutes", "Max commute (minutes)", 5.0, memory, base)
     if _checkbox(
         "Only with commute time",
         "only_with_commute",
@@ -337,15 +443,22 @@ def apply_listing_filters(
         help="Hide listings that have no commute to work, work 2, or the city centre.",
     ):
         df = df[has_commute_time(df)]
-    df = max_filter(df, "nearest_rail_m", "Max distance to S/U-Bahn (m)", 100.0, memory)
+    df = max_filter(df, "nearest_rail_m", "Max distance to S/U-Bahn (m)", 100.0, memory, base)
     df = max_filter(
-        df, "nearest_gymnasium_m", "Max distance to nearest Gymnasium (m)", 100.0, memory
+        df, "nearest_gymnasium_m", "Max distance to nearest Gymnasium (m)", 100.0, memory, base
     )
     df = max_filter(
-        df, "nearest_montessori_kita_m", "Max distance to Montessori Kita (m)", 100.0, memory
+        df,
+        "nearest_montessori_kita_m",
+        "Max distance to Montessori Kita (m)",
+        100.0,
+        memory,
+        base,
     )
 
     if "title" in df.columns:
+        from immo_scanner.explore.data import titles_are_rohling
+
         df = df.copy()
         df["is_rohling"] = titles_are_rohling(df["title"])
     rohling = _multiselect(

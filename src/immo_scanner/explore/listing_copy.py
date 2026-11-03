@@ -399,6 +399,8 @@ def status_badges(row: Mapping[str, Any]) -> list[str]:
     badges: list[str] = []
     if row.get("status") == "removed":
         badges.append("Removed")
+    elif row.get("thinkimmo_active") is False:
+        badges.append("Deactivated")
     if row.get("is_new_build") is True:
         badges.append("New build")
     rented = _yesno(row.get("is_rented"))

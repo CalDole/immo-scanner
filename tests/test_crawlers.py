@@ -86,6 +86,16 @@ NEUBAUKOMPASS_HTML = """
 """
 
 
+def test_kleinanzeigen_next_page_span():
+    html = """
+    <article data-adid="1" data-href="/s-anzeige/x/1-196-3331"><h2><a>Wohnung</a></h2></article>
+    <span title="Nächste" data-url="/s-wohnung-kaufen/berlin/seite:6/c196l3331" aria-hidden="true"></span>
+    """
+    listings, has_next = kleinanzeigen.parse_search_page(html)
+    assert has_next
+    assert len(listings) == 1
+
+
 def test_kleinanzeigen_parser():
     listings, has_next = kleinanzeigen.parse_search_page(KLEINANZEIGEN_HTML)
     assert has_next
@@ -254,6 +264,16 @@ def test_neubaukompass_parser():
     assert item.raw["price_range"] == [222_500, 741_000]
     assert item.raw["ready"] == "07/2026"
     assert by_id["haus-11-berlin"].price == 1_180_745
+
+
+def test_immoscout24_blocked():
+    captcha = "<html>Ich bin kein Roboter</html>"
+    assert immoscout24.is_blocked(captcha)
+    assert immoscout24.is_blocked("Gleich geht’s weiter. Wir überprüfen, dass du kein Roboter bist.")
+    assert immoscout24.is_blocked('<script src="https://example/captcha.js"></script>')
+    assert not immoscout24.is_blocked(captcha + "<h1>3.029 Eigentumswohnungen in Berlin</h1>")
+    assert not immoscout24.is_blocked('<a href="/expose/1">flat</a>' + captcha)
+    assert not immoscout24.is_blocked("<p>Keine Ergebnisse</p>")
 
 
 def test_immoscout24_json_parser():

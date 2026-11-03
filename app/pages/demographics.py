@@ -75,6 +75,7 @@ from immo_scanner.explore.origins import (
 )
 from immo_scanner.explore.prices import load_average_price_per_m2, overall_mean
 from immo_scanner.reference.crime import OFFENSES
+from immo_scanner.reference.gymnasium_education import pass_rate_values
 from immo_scanner.reference.origins import MIN_RESIDENTS
 
 COMBINED_MAP_STATE_KEY = "demographics_combined_map_snapshot"
@@ -349,6 +350,69 @@ def render_theme(theme: Theme, show_map: bool) -> Overlay | None:
 
 overlays: list[Overlay] = []
 
+# Mikrozensus certificate shares, aged 15 and over. Each is its own combined-map choice.
+_EDUCATION_CHOICES = (
+    ("education_abitur", "% of Adults with Abitur", "school_abitur"),
+    ("education_degree", "% of adults with university degree", "voc_academic"),
+)
+
+
+@st.cache_data(ttl=3600)
+def nearby_abi_pass_rates() -> pd.DataFrame:
+    """Distance-weighted published Abitur pass rate per Planungsraum."""
+    return pass_rate_values()
+
+
+def education_choice_overlays() -> list[Overlay]:
+    """Abitur share, Abitur pass rate and university-degree share, selectable together."""
+    topic = data[data["topic"] == "education"]
+    by_indicator = {
+        key: (
+            title,
+            topic[topic["indicator"] == indicator],
+        )
+        for key, title, indicator in _EDUCATION_CHOICES
+    }
+    choices: list[Overlay] = []
+
+    def certificate(key: str) -> None:
+        title, rows = by_indicator[key]
+        if rows.empty:
+            return
+        level = "bezirk" if (rows["level"] == "bezirk").all() else "plr"
+        choices.append(
+            Overlay(
+                key,
+                title,
+                title,
+                "pct",
+                level,
+                rows[["area_id", "value"]].reset_index(drop=True),
+                _caption(rows) + " · share of residents aged 15 and over",
+                "Blues",
+            )
+        )
+
+    certificate("education_abitur")
+    rates = nearby_abi_pass_rates()
+    if not rates.empty:
+        choices.append(
+            Overlay(
+                "education_pass_rate",
+                "Abitur pass rate",
+                "Abitur pass rate",
+                "pct",
+                "plr",
+                rates,
+                "Published Abitur pass rate of up to six nearest Gymnasiums or "
+                "Sekundarschulen, exponentially weighted by straight-line distance. "
+                "Planungsraum level.",
+                "Blues",
+            )
+        )
+    certificate("education_degree")
+    return choices
+
 
 def render_themes(keys: list[str], show_map: bool) -> None:
     themes = [t for t in THEMES if t.key in keys]
@@ -356,7 +420,11 @@ def render_themes(keys: list[str], show_map: bool) -> None:
         for column, theme in zip(st.columns(2), themes[start : start + 2], strict=False):
             with column, st.container(border=True):
                 overlay = render_theme(theme, show_map)
-                if overlay is not None:
+                if overlay is None:
+                    continue
+                if theme.key == "education":
+                    overlays.extend(education_choice_overlays())
+                else:
                     overlays.append(overlay)
 
 
@@ -567,13 +635,13 @@ PROFILE_COLORS = ["#e6550d", "#9e9ac8", "#969696"]
 
 @st.cache_data(ttl=3600)
 def origin_stats() -> pd.DataFrame:
-    """Stored origin counts, including the derived Non-Western group."""
+    """Stored origin counts, including Non-Western and East Asian."""
     return load_origin_stats()
 
 
 @st.cache_data(ttl=3600)
 def origin_totals() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Weighted origin shares per Bezirk and for all of Berlin, including derived groups."""
+    """Weighted origin shares per Bezirk and Berlin, including East Asian."""
     stats = origin_stats()
     bezirke = plr_areas.set_index("area_id")["bezirk"]
     return area_totals(stats, bezirke), area_totals(stats, pd.Series("Berlin", bezirke.index))
@@ -860,7 +928,9 @@ def render_origins(show_map: bool) -> None:
         "2021. Shares are of all residents. Groups overlap with the countries in them (the EU "
         "includes Poland; Islamic and Arab countries both include Syria). The report changed "
         "its country list on 31.12.2025: groups other than the EU, Bosnia and Serbia stop "
-        "there; Afghanistan, Iraq, China and India start. Non-Western is migration background "
+        "there; Afghanistan, Iraq, China and India start. East Asian sums the published "
+        "East Asian countries: Vietnam throughout, China from 31.12.2025. Korea and Japan "
+        "are not in the report. Non-Western is migration background "
         "outside the EU, former Yugoslavia, the UK and the US, through 30.06.2025. Croatia "
         "is in both the EU and former Yugoslavia, so it is subtracted once. Slovenia is too, "
         "but is not published on its own, so it is subtracted twice. Residents with no "
@@ -1815,9 +1885,11 @@ def render_combined() -> None:
         st.info("Load demographic data first; see the hints in the maps below.")
         return
     st.caption(
-        "Pick overlays from the maps below. Each uses the indicator currently chosen in its map. "
-        "Stacked layers draws them on top of each other; Intersection shows only the areas that "
-        "pass every threshold."
+        "Pick overlays from the maps below. Education is three choices: the share of adults "
+        "with Abitur, the Abitur pass rate, and the share of adults with a university degree. "
+        "The other overlays use the indicator currently chosen in their map. Stacked layers "
+        "draws them on top of each other; Intersection shows only the areas that pass every "
+        "threshold."
     )
     names = [o.title for o in overlays]
     chosen = st.multiselect("Overlays", names, default=names[:2], key="combined_overlays")

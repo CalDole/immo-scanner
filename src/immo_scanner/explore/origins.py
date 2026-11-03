@@ -4,11 +4,17 @@ import pandas as pd
 from sqlalchemy import text
 
 from immo_scanner.db.session import get_engine
-from immo_scanner.reference.origins import MIN_RESIDENTS, diversity
+from immo_scanner.reference.origins import (
+    EAST_ASIAN_COUNTRIES,
+    EAST_ASIAN_KEY,
+    EAST_ASIAN_LABEL,
+    MIN_RESIDENTS,
+    diversity,
+)
 
 STAT_COLUMNS = ["plr_id", "ref_date", "origin_key", "kind", "count", "share", "label"]
 KIND_ORDER = {"total": 0, "group": 1, "diversity": 2, "country": 3}
-GROUP_ORDER = ["mh_outside", "eu", "oic", "arab", "soviet", "yugo"]
+GROUP_ORDER = ["mh_outside", "eu", "oic", "arab", "soviet", "yugo", "east_asia"]
 
 
 def load_origin_stats(plr_id: str | None = None) -> pd.DataFrame:
@@ -20,7 +26,45 @@ def load_origin_stats(plr_id: str | None = None) -> pd.DataFrame:
     with get_engine().connect() as conn:
         stats = pd.read_sql(text(query), conn, params=params)
     stats["ref_date"] = pd.to_datetime(stats["ref_date"]).dt.date
-    return stats
+    return attach_east_asia(stats)
+
+
+def attach_east_asia(stats: pd.DataFrame) -> pd.DataFrame:
+    """Add East Asian from the country rows when that group is not stored yet.
+
+    The share is percent of all residents, the same basis as the stored groups.
+    """
+    if stats.empty or (stats["origin_key"] == EAST_ASIAN_KEY).any():
+        return stats
+    present = [key for key in EAST_ASIAN_COUNTRIES if (stats["origin_key"] == key).any()]
+    if not present:
+        return stats
+    counts = (
+        stats[stats["origin_key"].isin(present)]
+        .groupby(["plr_id", "ref_date"], sort=False)["count"]
+        .sum(min_count=1)
+    )
+    residents = stats.loc[stats["origin_key"] == "residents"].set_index(["plr_id", "ref_date"])[
+        "count"
+    ]
+    rows = []
+    for (plr_id, when), count in counts.items():
+        base = residents.get((plr_id, when))
+        share = None
+        if pd.notna(count) and pd.notna(base) and base > 0:
+            share = float(count) / float(base) * 100
+        rows.append(
+            {
+                "plr_id": plr_id,
+                "ref_date": when,
+                "origin_key": EAST_ASIAN_KEY,
+                "kind": "group",
+                "count": None if pd.isna(count) else int(count),
+                "share": None if share is None else round(share, 2),
+                "label": EAST_ASIAN_LABEL,
+            }
+        )
+    return pd.concat([stats, pd.DataFrame(rows)], ignore_index=True)
 
 
 def origin_catalog(stats: pd.DataFrame) -> pd.DataFrame:

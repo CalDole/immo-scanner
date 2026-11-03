@@ -42,15 +42,17 @@ MIN_LISTINGS = 3
 # A fit factor blank on more than this share of eligible areas stays out.
 MISSING_LIMIT = 0.25
 PRICE = "price_per_m2"
-# Alexanderplatz, the centre the distances are measured from.
-ALEXANDERPLATZ_LAT = 52.521918
-ALEXANDERPLATZ_LON = 13.413244
-
+# S/U Friedrichstraße. OpenStreetMap stores the S-Bahn and U-Bahn as separate nodes,
+# so the reference is the centroid of those station points.
 _CENTRE_SQL = """
 SELECT plr_id AS area_id,
        ST_Distance(
            ST_Centroid(geom)::geography,
-           ST_SetSRID(ST_MakePoint(:lon, :lat), 4326)::geography
+           (
+               SELECT ST_Centroid(ST_Collect(geom))
+               FROM stations
+               WHERE name IN ('S Friedrichstraße', 'U Friedrichstraße')
+           )::geography
        ) / 1000.0 AS value
 FROM lor_planungsraeume
 """
@@ -229,7 +231,7 @@ FACTORS: tuple[Factor, ...] = (
         "Distance to centre",
         "Place",
         True,
-        "Distance to Alexanderplatz (km)",
+        "Distance to S/U Friedrichstraße (km)",
         "1 km",
     ),
     Factor(
@@ -653,7 +655,7 @@ def _factor_columns(areas: pd.DataFrame) -> dict[str, pd.DataFrame]:
         if not coverage.empty and {"area_id", "value"} <= set(coverage.columns)
         else pd.DataFrame(columns=["area_id", "value"])
     )
-    centre = _read_sql(_CENTRE_SQL, {"lon": ALEXANDERPLATZ_LON, "lat": ALEXANDERPLATZ_LAT})
+    centre = _read_sql(_CENTRE_SQL, {})
     station = _read_sql(_STATION_SQL, {})
     if centre is not None:
         columns["centre_km"] = centre

@@ -209,6 +209,12 @@ def test_status_badges_flag_decisive_facts():
         "Leasehold",
         "Listed monument",
     ]
+    assert status_badges({"status": "active", "thinkimmo_active": False}) == [
+        "Deactivated",
+        "Rental status not stated",
+        "Milieuschutz not stated",
+    ]
+    assert "Deactivated" not in status_badges({"status": "active", "thinkimmo_active": None})
 
 
 def test_age_class_and_school_facts():

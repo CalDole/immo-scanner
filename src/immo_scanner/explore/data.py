@@ -47,6 +47,7 @@ def load_features(active_only: bool = True, weights: Weights | None = None) -> p
 
     Group scores and `total_score` are recomputed with `weights`, or the saved weights.
     `is_rohling` is true when the title contains the word Rohling.
+    `active_only` leaves out removed listings and listings ThinkImmo marks as deactivated.
     """
     where = "WHERE status = 'active'" if active_only else ""
     query = f"SELECT * FROM listing_features {where}"
@@ -57,7 +58,52 @@ def load_features(active_only: bool = True, weights: Weights | None = None) -> p
     if "title" in df.columns:
         df["is_rohling"] = titles_are_rohling(df["title"])
     df = attach_listing_education(df)
-    return _attach_filter_columns(df)
+    df = _attach_filter_columns(df)
+    df = _attach_thinkimmo_active(df)
+    if active_only:
+        df = exclude_withdrawn_listings(df)
+    return df
+
+
+def exclude_withdrawn_listings(frame: pd.DataFrame) -> pd.DataFrame:
+    """Drop listings that were deactivated or are no longer on the source site.
+
+    `status` "removed" is a listing our crawl no longer sees. `thinkimmo_active`
+    false is a listing ThinkImmo marks as deactivated. A missing flag stays.
+    """
+    if frame.empty:
+        return frame
+    gone = pd.Series(False, index=frame.index)
+    if "status" in frame.columns:
+        gone = gone | frame["status"].eq("removed").fillna(False)
+    if "thinkimmo_active" in frame.columns:
+        gone = gone | frame["thinkimmo_active"].eq(False).fillna(False)
+    if not bool(gone.any()):
+        return frame
+    return frame.loc[~gone]
+
+
+def _attach_thinkimmo_active(frame: pd.DataFrame) -> pd.DataFrame:
+    """Add ThinkImmo's deactivated flag, from the latest property linked to each listing."""
+    if frame.empty or "id" not in frame.columns or "thinkimmo_active" in frame.columns:
+        return frame
+    query = """
+        SELECT DISTINCT ON (listing_id)
+            listing_id AS id,
+            is_active AS thinkimmo_active
+        FROM thinkimmo_properties
+        WHERE listing_id IS NOT NULL
+        ORDER BY listing_id, last_seen DESC
+    """
+    with get_engine().connect() as conn:
+        flags = pd.read_sql(text(query), conn)
+    if flags.empty:
+        out = frame.copy()
+        out["thinkimmo_active"] = pd.Series(pd.NA, index=out.index, dtype="boolean")
+        return out
+    out = frame.merge(flags, on="id", how="left")
+    out.index = frame.index
+    return out
 
 
 def _attach_filter_columns(frame: pd.DataFrame) -> pd.DataFrame:

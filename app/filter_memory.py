@@ -125,6 +125,34 @@ def stored_limit(selected: float, high: float) -> int | float | None:
     return _plain(selected)
 
 
+def _restore_slider(
+    label: str,
+    low: float,
+    high: float,
+    chosen: Any,
+    step: float,
+    key: str,
+    help: str | None = None,
+) -> Any:
+    """Draw a slider without letting a new min, max, or step zero it.
+
+    Those three arguments are part of the widget's identity. When one changes,
+    Streamlit mounts a new slider. A new single-value slider whose value was
+    not passed starts at its minimum, which is 0 for commute time and rail
+    distance. The previous thumb is written into session state when it no
+    longer matches, and passed as the default when it does, so the new slider
+    opens on the same value.
+    """
+    import streamlit as st
+
+    kwargs: dict[str, Any] = {"help": help} if help else {}
+    if st.session_state.get(key) != chosen:
+        st.session_state[key] = chosen
+    else:
+        kwargs["value"] = chosen
+    return st.sidebar.slider(label, low, high, step=step, key=key, **kwargs)
+
+
 class FilterMemory:
     """Widget defaults loaded once per Streamlit session, written back on change."""
 
@@ -201,10 +229,7 @@ class FilterMemory:
         key = _widget_key(name)
         raw = st.session_state[key] if key in st.session_state else self.saved.get(name)
         chosen = clamp_span(raw, low, high, step, whole=whole)
-        if st.session_state.get(key) != chosen:
-            st.session_state[key] = chosen
-        kwargs = {"help": help} if help else {}
-        selected = st.sidebar.slider(label, low, high, step=step, key=key, **kwargs)
+        selected = _restore_slider(label, low, high, chosen, step, key, help)
         self.current[name] = stored_span(selected, low, high, step)
         return selected
 
@@ -221,10 +246,7 @@ class FilterMemory:
         key = _widget_key(name)
         raw = st.session_state[key] if key in st.session_state else self.saved.get(name)
         chosen = clamp_limit(raw, high, step)
-        if st.session_state.get(key) != chosen:
-            st.session_state[key] = chosen
-        kwargs = {"help": help} if help else {}
-        selected = float(st.sidebar.slider(label, 0.0, high, step=step, key=key, **kwargs))
+        selected = float(_restore_slider(label, 0.0, high, chosen, step, key, help))
         self.current[name] = stored_limit(selected, high)
         return selected
 

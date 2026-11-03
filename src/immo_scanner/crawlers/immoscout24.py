@@ -15,6 +15,7 @@ import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from selectolax.parser import HTMLParser, Node
 
 from immo_scanner.crawlers.base import (
@@ -38,7 +39,28 @@ log = logging.getLogger(__name__)
 
 EXPOSE_URL = "https://www.immobilienscout24.de/expose/{}"
 EXPOSE_ID_RE = re.compile(r"/expose/(\d+)")
-BLOCK_MARKERS = ("Ich bin kein Roboter", "captcha", "Zugriff verweigert", "Access Denied")
+BLOCK_MARKERS = ("kein roboter", "captcha", "zugriff verweigert", "access denied", "gleich geht")
+# A real results page also embeds captcha scripts. These mean the search rendered.
+RESULT_MARKERS = ("/expose/", "eigentumswohnungen", "resultlistentry")
+
+READ_PAGE_JS = """
+() => {
+  const text = document.body ? document.body.innerText.slice(0, 12000) : "";
+  const cards = Array.from(document.querySelectorAll('a[href*="/expose/"]'))
+    .slice(0, 30)
+    .map(anchor => {
+      let node = anchor;
+      for (let i = 0; i < 8 && node.parentElement; i++) {
+        node = node.parentElement;
+        const cardText = node.innerText || "";
+        if (cardText.includes("€") && cardText.includes("m²")) return node.outerHTML;
+      }
+      return anchor.outerHTML;
+    })
+    .join("\\n");
+  return text + "\\n" + cards;
+}
+"""
 
 FETCH_JSON_JS = """
 async (url) => {
@@ -181,16 +203,57 @@ def parse_dom_results(html: str) -> list[ListingData]:
     return list(listings.values())
 
 
+def is_blocked(html: str) -> bool:
+    lowered = html.lower()
+    if any(marker in lowered for marker in RESULT_MARKERS):
+        return False
+    return any(marker in lowered for marker in BLOCK_MARKERS)
+
+
 class ImmoScout24Crawler(BaseCrawler):
     source = "immoscout24"
 
-    def _is_blocked(self, browser: Browser) -> bool:
+    def _page_signal(self, browser: Browser) -> str:
+        """Visible text and result cards, without serializing the whole document.
+
+        ``page.content()`` hangs once the search page has hydrated: a captcha iframe
+        never answers. Reading the main document stays responsive.
+        """
         try:
-            content = browser.page.content()
-        except Exception:
-            return False
-        has_results = "/expose/" in content
-        return not has_results and any(m.lower() in content.lower() for m in BLOCK_MARKERS)
+            return browser.page.evaluate(READ_PAGE_JS)
+        except Exception as exc:
+            log.debug("Could not read ImmoScout24 page: %s", exc)
+            return ""
+
+    def _is_blocked(self, browser: Browser) -> bool:
+        return is_blocked(self._page_signal(browser))
+
+    def _clear_block(self, browser: Browser) -> bool:
+        """Wait out the automatic "kein Roboter" check, then a real captcha.
+
+        The check page redirects on its own after a few seconds. A captcha does not.
+        """
+        if not self._is_blocked(browser):
+            return True
+        log.info("ImmoScout24 is checking the browser, waiting for the search page")
+        for _ in range(12):
+            browser.page.wait_for_timeout(2_000)
+            if not self._is_blocked(browser):
+                return True
+        return browser.wait_for_human(
+            lambda: not self._is_blocked(browser), "ImmoScout24 shows a captcha"
+        )
+
+    def _open(self, browser: Browser, url: str) -> str:
+        last_error: PlaywrightTimeoutError | None = None
+        for attempt in range(1, 4):
+            try:
+                return browser.goto(url, timeout_ms=60_000, read_content=False)
+            except PlaywrightTimeoutError as exc:
+                last_error = exc
+                log.warning("immoscout24: page load timed out (%d/3), retrying", attempt)
+        assert last_error is not None
+        raise last_error
 
     def _fetch_json(self, browser: Browser, url: str) -> dict[str, Any] | None:
         try:
@@ -206,6 +269,26 @@ class ImmoScout24Crawler(BaseCrawler):
         except json.JSONDecodeError:
             return None
 
+    def _read_page(
+        self, browser: Browser, url: str, navigate: bool
+    ) -> tuple[list[ListingData], int | None]:
+        """Listings for one results page.
+
+        The search JSON is readable from the open page, so later pages are not
+        loaded in the browser. The full document is never parsed: copying it has
+        run the process out of memory.
+        """
+        if navigate:
+            self._open(browser, url)
+            if self._is_blocked(browser) and not self._clear_block(browser):
+                raise BlockedError("ImmoScout24 blocked the crawler")
+        else:
+            browser.pause()
+        payload = self._fetch_json(browser, url)
+        if payload is None:
+            return [], None
+        return parse_json_results(payload)
+
     def crawl(self, max_pages: int) -> CrawlResult:
         result = CrawlResult()
         search_url = Criteria.from_settings(self.settings).immoscout24_url(
@@ -215,24 +298,29 @@ class ImmoScout24Crawler(BaseCrawler):
             total_pages = None
             for page in range(1, max_pages + 1):
                 url = page_url(search_url, page)
-                html = browser.goto(url)
-                if self._is_blocked(browser):
-                    solved = browser.wait_for_human(
-                        lambda: not self._is_blocked(browser), "ImmoScout24 shows a captcha"
-                    )
-                    if not solved:
+                try:
+                    listings, pages = self._read_page(browser, url, navigate=page == 1)
+                except BlockedError:
+                    if result.listings:
+                        log.warning("Blocked on page %d, keeping partial results", page)
+                        break
+                    raise
+                if not listings:
+                    log.info("immoscout24 page %d: no JSON results, reloading", page)
+                    try:
+                        listings, pages = self._read_page(browser, url, navigate=True)
+                    except PlaywrightTimeoutError:
+                        log.warning("immoscout24 page %d did not load", page)
+                        listings, pages = [], None
+                    except BlockedError:
                         if result.listings:
                             log.warning("Blocked on page %d, keeping partial results", page)
                             break
-                        raise BlockedError("ImmoScout24 blocked the crawler")
-                    html = browser.page.content()
-
-                listings: list[ListingData] = []
-                payload = self._fetch_json(browser, url)
-                if payload is not None:
-                    listings, total_pages = parse_json_results(payload)
+                        raise
                 if not listings:
-                    listings = parse_dom_results(html)
+                    listings = parse_dom_results(self._page_signal(browser))
+                if pages:
+                    total_pages = pages
                 log.info(
                     "immoscout24 page %d/%s: %d listings", page, total_pages or "?", len(listings)
                 )

@@ -6,12 +6,20 @@ import pandas as pd
 import pytest
 
 from immo_scanner.explore.listing_copy import origin_facts
-from immo_scanner.explore.origins import area_totals, kiez_summary, map_values, origin_catalog
+from immo_scanner.explore.origins import (
+    area_totals,
+    attach_east_asia,
+    kiez_summary,
+    map_values,
+    origin_catalog,
+)
 from immo_scanner.reference.origins import (
     DIVERSITY_COUNTRIES,
+    EAST_ASIAN_LABEL,
     EU_COUNTRIES,
     OUTSIDE_LABEL,
     diversity,
+    east_asian,
     edition_rows,
     normalize_header,
     outside_eu_yugo,
@@ -188,6 +196,33 @@ def test_diversity_floors_negative_residuals():
     assert 0 <= value <= 1
 
 
+def test_east_asian_sums_published_countries_as_a_share_of_residents():
+    vietnam_only = east_asian(counts())
+    assert vietnam_only.iloc[0] == 10
+    both = east_asian(counts(china=20, korea=4, japan=1))
+    assert both.iloc[0] == 35
+    t1 = counts(china=20)[["residents", "mh"]]
+    t4 = counts(china=20).drop(columns=["residents", "mh"]).assign(mh_t4=400)
+    rows = pd.DataFrame(edition_rows(t1, t4, date(2025, 12, 31))).set_index("origin_key")
+    assert rows.at["east_asia", "count"] == 30
+    assert rows.at["east_asia", "share"] == 3.0
+    assert rows.at["east_asia", "kind"] == "group"
+    assert rows.at["east_asia", "label"] == EAST_ASIAN_LABEL
+    assert east_asian(pd.DataFrame({"residents": [1000], "mh": [400]})) is None
+
+
+def test_attach_east_asia_fills_a_missing_group_and_does_not_duplicate():
+    stored = stats_frame()
+    assert attach_east_asia(stored).equals(stored)
+    without = stored[stored["origin_key"] != "east_asia"]
+    attached = attach_east_asia(without)
+    got = attached[attached["origin_key"] == "east_asia"].set_index("plr_id")
+    assert got.loc["p1", "count"] == 10
+    assert got.loc["p1", "share"] == 1.0
+    assert got.loc["p3", "count"] == 10
+    assert got.loc["p3", "share"] == 10.0
+
+
 def test_outside_origin_subtracts_eu_yugoslavia_uk_and_us_once():
     frame = counts(yugo=80, croatia=10, uk=12, usa=8)
     # Croatia is inside former Yugoslavia, so 80 - 10 is the part outside the EU.
@@ -254,7 +289,7 @@ def test_map_values_hide_small_areas():
 def test_origin_catalog_order_and_dates():
     catalog = origin_catalog(stats_frame())
     keys = list(catalog["origin_key"])
-    assert keys[:3] == ["mh", "eu", "simpson"]
+    assert keys[:4] == ["mh", "eu", "east_asia", "simpson"]
     assert keys[-1] == "unassigned"
     assert "residents" not in keys
     assert catalog.iloc[0]["dates"] == [date(2025, 12, 31)]

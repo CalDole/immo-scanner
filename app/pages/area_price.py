@@ -348,7 +348,7 @@ price divided by its living area.
 st.caption(
     "The Abitur share is estimated from national party education profiles and the local "
     "Abgeordnetenhaus vote mix. Distance to the centre is the straight-line distance from "
-    "the area centroid to Alexanderplatz. Incidents are Berliner Register reports per 1,000 "
+    "the area centroid to S/U Friedrichstraße. Incidents are Berliner Register reports per 1,000 "
     "residents per year over the three years ending on the newest report. Crime is "
     "neighbourhood offences per 100,000 residents in the Bezirksregion, latest year. "
     "The coefficients still pick up anything this list leaves unmeasured."

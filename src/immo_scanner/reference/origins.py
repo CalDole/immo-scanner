@@ -87,6 +87,10 @@ T4_COLUMNS: dict[str, tuple[str, str, str]] = {
     "china": ("china", "country", "China"),
     "indien": ("india", "country", "India"),
     "vietnam": ("vietnam", "country", "Vietnam"),
+    "japan": ("japan", "country", "Japan"),
+    "korea": ("korea", "country", "Korea"),
+    "südkorea": ("korea", "country", "Korea"),
+    "nordkorea": ("north_korea", "country", "North Korea"),
     "vereinigtestaatenusa": ("usa", "country", "United States"),
     "nichteindeutigzuordenbarohneangabe": ("unassigned", "country", "Not assignable"),
 }
@@ -96,6 +100,11 @@ DIVERSITY_LABEL = "Origin diversity (Gini-Simpson)"
 # Migration background minus the EU, former Yugoslavia, the UK and the US.
 OUTSIDE_KEY = "mh_outside"
 OUTSIDE_LABEL = "Non-Western"
+# A I 16 publishes Vietnam throughout and China from 31.12.2025. Korea and Japan
+# are not in the report; they count if a later edition adds a column for them.
+EAST_ASIAN_COUNTRIES = ("china", "vietnam", "korea", "north_korea", "japan")
+EAST_ASIAN_KEY = "east_asia"
+EAST_ASIAN_LABEL = "East Asian"
 MONTHS = {"juni": 6, "dezember": 12}
 
 
@@ -190,6 +199,18 @@ def parse_t4(raw: pd.DataFrame) -> pd.DataFrame:
     return result
 
 
+def east_asian(counts: pd.DataFrame) -> pd.Series | None:
+    """Residents with a migration background from the published East Asian countries.
+
+    A missing country column is left out. A row is missing only when every
+    published country in that edition is missing.
+    """
+    present = [key for key in EAST_ASIAN_COUNTRIES if key in counts.columns]
+    if not present:
+        return None
+    return counts[present].sum(axis=1, min_count=1)
+
+
 def outside_eu_yugo(counts: pd.DataFrame) -> pd.Series | None:
     """Migration background from outside the EU, former Yugoslavia, the UK and the US.
 
@@ -264,6 +285,11 @@ def edition_rows(t1: pd.DataFrame, t4: pd.DataFrame, when: date) -> list[dict]:
         share = None if pd.isna(value) else value * 100
         rows.append(_row(plr_id, when, "simpson", "diversity", DIVERSITY_LABEL, None, share))
     outside = outside_eu_yugo(counts)
+    east = east_asian(counts)
+    if east is not None:
+        shares = east / residents * 100
+        for plr_id, count, share in zip(counts.index, east, shares, strict=True):
+            rows.append(_row(plr_id, when, EAST_ASIAN_KEY, "group", EAST_ASIAN_LABEL, count, share))
     if outside is not None:
         shares = outside / residents * 100
         for plr_id, count, share in zip(counts.index, outside, shares, strict=True):

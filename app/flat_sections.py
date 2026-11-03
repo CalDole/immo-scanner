@@ -235,6 +235,7 @@ def _age_class_for(listing: dict[str, Any]) -> dict[str, Any]:
 
 _BADGE_COLOURS = {
     "Removed": "red",
+    "Deactivated": "red",
     "Rented": "orange",
     "Vacant": "green",
     "Rental status not stated": "gray",
