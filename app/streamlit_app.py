@@ -107,7 +107,6 @@ st.navigation(
         st.Page("pages/grundschulen.py", title="Grundschulen"),
         st.Page("pages/demographics.py", title="Demographics"),
         st.Page("pages/scores.py", title="Scores"),
-        st.Page("pages/price_model.py", title="Price model"),
         st.Page("pages/area_price.py", title="Area price model"),
         st.Page("pages/location_model.py", title="Location model"),
         st.Page("pages/gaps.py", title="Data gaps"),
