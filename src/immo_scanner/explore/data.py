@@ -11,6 +11,7 @@ from immo_scanner.db.session import get_engine
 from immo_scanner.explore.education import attach_listing_education
 from immo_scanner.explore.flat_detail import nearest_gymnasium_pass_rates
 from immo_scanner.explore.gymnasiums import attach_locations
+from immo_scanner.explore.mietspiegel import add_mietspiegel_columns
 from immo_scanner.explore.score_weights import load_weights
 from immo_scanner.explore.scoring import INCIDENT_WINDOW_YEARS, Weights, apply_weights
 from immo_scanner.explore.sekundarschulen import (
@@ -46,6 +47,7 @@ def load_features(active_only: bool = True, weights: Weights | None = None) -> p
     """All columns of listing_features except the raw geometry.
 
     Group scores and `total_score` are recomputed with `weights`, or the saved weights.
+    The Mietspiegel estimate, rent, yield and Kaufpreisfaktor are added per listing.
     `is_rohling` is true when the title contains the word Rohling.
     `active_only` leaves out removed listings and listings ThinkImmo marks as deactivated.
     """
@@ -55,6 +57,7 @@ def load_features(active_only: bool = True, weights: Weights | None = None) -> p
         df = pd.read_sql(text(query), conn)
     df = df.drop(columns=["geom"], errors="ignore")
     df = apply_weights(df, weights if weights is not None else load_weights())
+    df = add_mietspiegel_columns(df, load_age_texts(_ids_without_year(df)))
     if "title" in df.columns:
         df["is_rohling"] = titles_are_rohling(df["title"])
     df = attach_listing_education(df)
@@ -63,6 +66,47 @@ def load_features(active_only: bool = True, weights: Weights | None = None) -> p
     if active_only:
         df = exclude_withdrawn_listings(df)
     return df
+
+
+def _ids_without_year(frame: pd.DataFrame) -> list[int]:
+    if "id" not in frame.columns or "year_built" not in frame.columns:
+        return []
+    return [int(item) for item in frame.loc[frame["year_built"].isna(), "id"].dropna()]
+
+
+def load_age_texts(listing_ids: list[int]) -> dict[int, str]:
+    """All saved prose per listing, to look for a year built or Altbau and Neubau words."""
+    if not listing_ids:
+        return {}
+    query = """
+        SELECT l.id,
+            concat_ws(' ',
+                d.description, is24.description, is24.equipment_text, is24.other_text,
+                iw.description, iw.further_text, ka.description,
+                nbk.description, nbk.equipment_text, bsk.description, bsk.equipment_text,
+                ev.description, ti.description
+            ) AS prose
+        FROM listings l
+        LEFT JOIN listing_details d ON d.listing_id = l.id
+        LEFT JOIN immoscout24_exposes is24 ON is24.listing_id = l.id
+        LEFT JOIN immowelt_exposes iw ON iw.listing_id = l.id
+        LEFT JOIN kleinanzeigen_ads ka ON ka.listing_id = l.id
+        LEFT JOIN neubaukompass_units nbk ON nbk.listing_id = l.id
+        LEFT JOIN bsk_exposes bsk ON bsk.listing_id = l.id
+        LEFT JOIN engelvoelkers_exposes ev ON ev.listing_id = l.id
+        LEFT JOIN LATERAL (
+            SELECT description FROM thinkimmo_properties t
+            WHERE t.listing_id = l.id ORDER BY t.last_seen DESC LIMIT 1
+        ) ti ON true
+        WHERE l.id = ANY(:ids)
+    """
+    with get_engine().connect() as conn:
+        frame = pd.read_sql(text(query), conn, params={"ids": listing_ids})
+    return {
+        int(row.id): row.prose
+        for row in frame.itertuples()
+        if isinstance(row.prose, str) and row.prose
+    }
 
 
 def exclude_withdrawn_listings(frame: pd.DataFrame) -> pd.DataFrame:

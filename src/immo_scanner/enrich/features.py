@@ -96,4 +96,13 @@ def _store_place(
 
 
 def refresh_features(session: Session) -> None:
+    from immo_scanner.enrich.wohnlage import apply_wohnlage
+
+    try:
+        with session.begin_nested():
+            changed = apply_wohnlage(session, only_missing=True)
+        if changed:
+            log.info("Set the Mietspiegel Wohnlage on %d listings", changed)
+    except Exception:
+        log.warning("Mietspiegel Wohnlage lookup failed, refreshing without it", exc_info=True)
     session.execute(text("REFRESH MATERIALIZED VIEW listing_features"))

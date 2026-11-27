@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from immo_scanner.explore.listing_copy import WOHNLAGE_SOURCE
 from immo_scanner.explore.scoring import (
     DEFAULT_WEIGHTS,
     GROUPS,
@@ -162,6 +163,14 @@ def _incident_input(row: Mapping[str, Any]) -> str | None:
     return f"{count:.0f} {noun}, {rate_text}"
 
 
+def _wohnlage_input(row: Mapping[str, Any]) -> str | None:
+    wohnlage = row.get("wohnlage")
+    if not isinstance(wohnlage, str) or not wohnlage.strip():
+        return None
+    source = WOHNLAGE_SOURCE.get(str(row.get("wohnlage_precision") or ""))
+    return f"{wohnlage} ({source})" if source else wohnlage
+
+
 def _parties(row: Mapping[str, Any]) -> str | None:
     parts = [
         f"{label} {share:.0f}%"
@@ -206,6 +215,7 @@ def score_breakdown(
         "oic_score": _fmt(row.get("oic_share"), "%", 1),
         "crime_score": _crime_input(row),
         "incident_score": _incident_input(row),
+        "wohnlage_score": _wohnlage_input(row),
     }
     weights = weights or DEFAULT_WEIGHTS
     return [

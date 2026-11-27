@@ -183,6 +183,22 @@ class Settings(BaseSettings):
         "&TYPENAMES=erhaltungsverordnungsgebiete:erhaltgeb_em"
         "&OUTPUTFORMAT=application/json&SRSNAME=EPSG:4326&COUNT=1000"
     )
+    # Wohnlage (einfach / mittel / gut) and West/Ost for every Berlin address, read page by page.
+    wohnlagen_wfs_url: str = (
+        "https://gdi.berlin.de/services/wfs/wohnlagenadr2026?SERVICE=WFS&VERSION=2.0.0"
+        "&REQUEST=GetFeature&TYPENAMES=wohnlagenadr2026:wohnlagenadr2026"
+        "&OUTPUTFORMAT=application/json&SRSNAME=EPSG:4326"
+    )
+    wohnlagen_page_size: int = 50000
+    # Bodenrichtwertzonen (Gutachterausschuss Berlin), Stichtag 1 January 2025.
+    bodenrichtwerte_wfs_url: str = (
+        "https://gdi.berlin.de/services/wfs/brw2025?SERVICE=WFS&VERSION=2.0.0"
+        "&REQUEST=GetFeature&TYPENAMES=brw2025:brw_2025_vector"
+        "&OUTPUTFORMAT=application/json&SRSNAME=EPSG:4326&COUNT=5000"
+    )
+    mietspiegel_query_url: str = (
+        "https://mietspiegel.berlin.de/berliner-mietspiegel/mietspiegelabfrage/"
+    )
     mikrozensus_xlsx_url: str = (
         "https://download.statistik-berlin-brandenburg.de/d8300a3da8796e5a/140bf1d27d02/"
         "SB_A01-10-00_2025j01_BE.xlsx"

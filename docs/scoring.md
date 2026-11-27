@@ -129,8 +129,50 @@ of Planungsräume with at least 200 residents (0.608), rounded to the nearest te
 Smaller areas stay NULL. The register counts what is reported, so busier local offices
 show more.
 
+`wohnlage_score`: gut → 1, mittel → 0.5, einfach → 0.
+
+The Wohnlage is the Berliner Mietspiegel 2026 one for the listing's address, from the
+Wohnlagen address list (`immo load-reference mietspiegel`). Street and house number decide
+when they match. Otherwise a listing with a building or street point takes the most common
+Wohnlage within 75 m, then that of its Planungsraum. A listing located only by postcode
+takes the most common Wohnlage of the postcode, one located only by district that of the
+Bezirk. `listings.wohnlage_precision` records which of these applied.
+
 `neighborhood_score` = weighted mean of education, Schultypisierung, tolerance, origin
-diversity, citizenship, OIC, crime and racist incidents (skipping any that are NULL).
+diversity, citizenship, OIC, crime, racist incidents and Wohnlage (skipping any that are
+NULL).
+
+## Mietspiegel
+
+Not part of the score. `listing_features` has the Mietspiegel 2026 row (`mietspiegel_zeile`,
+`_period`, `_low`, `_mid`, `_high`) for the Wohnlage, year built and living area. A
+1973 to 1990 building uses the West or Ost rows of its address. The table has no row for
+flats finished after 2024, so those stay NULL.
+
+The estimate starts at the Mittelwert and moves 20% of the half span per Merkmalgruppe of
+the Orientierungshilfe (Bad/WC, Küche, Wohnung, Gebäude, Wohnumfeld). A group moves it up
+when the listing states more wohnwerterhöhende than wohnwertmindernde features, and down in
+the opposite case. Groups cancel each other out. Listings state only a few features, for
+example balcony, fitted kitchen, energy use, cellar, lift and parking, so the estimate is
+rough. Rent, gross yield and Kaufpreisfaktor in the app use this estimate:
+
+`rent = estimate × living_area`, `yield = 12 × rent / price × 100`,
+`kaufpreisfaktor = price / (12 × rent)`.
+
+A flat without a year built (about a third of the active listings) has no table row. It
+gets `mietspiegel_guess_*` columns instead, shown with a ≈ and never mixed into the exact
+columns. The table rows of the 11 year groups are averaged with these weights:
+
+1. A year in the text ("Baujahr 1935", "erbaut 1928") picks that year's row.
+2. Otherwise the text or the new-build flag narrows the groups: Gründerzeit, Jahrhundertwende
+   or Stuck → up to 1918; Altbau or Dielen → up to 1949; Neubau, Erstbezug or the flag →
+   2016 to 2024. Old and new words together give no hint.
+3. The groups are weighted by the years of known flats in the same Planungsraum (at least
+   5 flats, or 3 with a hint), then the Bezirk, then Berlin. With a hint and no such flats
+   the narrowed groups count equally.
+
+The shown range is the lowest to highest Mittelwert among groups with at least 5% of the
+weight. It needs the living area and the Wohnlage; flats built after 2024 are skipped.
 
 ## Total
 

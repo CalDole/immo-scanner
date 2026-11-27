@@ -55,6 +55,8 @@ class ReferenceDataset(StrEnum):
     crime = "crime"
     milieuschutz = "milieuschutz"
     milieuschutz_areas = "milieuschutz-areas"
+    mietspiegel = "mietspiegel"
+    bodenrichtwerte = "bodenrichtwerte"
     berliner_register = "berliner-register"
 
 
@@ -375,9 +377,14 @@ def load_reference(
     no street is In quarter when its Planungsraum overlaps a Milieuschutzgebiet.
     `milieuschutz-areas` is the official Milieuschutzgebiet polygons (Geoportal Berlin,
     § 172 Abs. 1 Nr. 2 BauGB) used by the Demographics map and that In quarter status.
+    `mietspiegel` is the Wohnlage of every Berlin address (Mietspiegel 2026, Geoportal
+    Berlin). It sets each listing's Wohnlage, which picks its row of the Mietspiegel table.
+    `bodenrichtwerte` is the Bodenrichtwertzonen of the Gutachterausschuss (Geoportal
+    Berlin, Stichtag 1 January 2025), shown on the Flat page and the Demographics map.
     """
     from immo_scanner.reference import (
         berliner_register,
+        bodenrichtwerte,
         crime,
         demographics,
         elections,
@@ -391,6 +398,7 @@ def load_reference(
         schools,
         sekundarschule_stats,
         stations,
+        wohnlagen,
     )
 
     steps = {
@@ -423,6 +431,8 @@ def load_reference(
         ReferenceDataset.milieuschutz_areas: lambda: (
             milieuschutz_gebiete.load_milieuschutz_gebiete(file)
         ),
+        ReferenceDataset.mietspiegel: lambda: wohnlagen.load_wohnlagen(file),
+        ReferenceDataset.bodenrichtwerte: lambda: bodenrichtwerte.load_bodenrichtwerte(file),
         ReferenceDataset.berliner_register: lambda: (
             berliner_register.load_berliner_register(full)
         ),

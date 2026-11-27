@@ -11,7 +11,9 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from immo_scanner.explore.mietspiegel import listing_reference, orientation, rent_yield
 from immo_scanner.explore.scoring import avg_commute_minutes
+from immo_scanner.reference.mietspiegel import GROUPS
 
 # Neubaukompass stores "street, postcode Berlin / Ortsteil (Bezirk)". The district
 # is already its own column, and leaving it in makes the address cell so long that
@@ -406,6 +408,9 @@ def status_badges(row: Mapping[str, Any]) -> list[str]:
     rented = _yesno(row.get("is_rented"))
     badges.append({"Yes": "Rented", "No": "Vacant"}.get(rented or "", "Rental status not stated"))
     badges.append(_milieuschutz_badge(row.get("milieuschutz")))
+    wohnlage = _text(row.get("wohnlage"))
+    if wohnlage in WOHNLAGE_BADGES:
+        badges.append(WOHNLAGE_BADGES[wohnlage])
     if row.get("is_foreclosure") is True:
         badges.append("Foreclosure")
     if row.get("is_leasehold") is True:
@@ -413,6 +418,13 @@ def status_badges(row: Mapping[str, Any]) -> list[str]:
     if _yesno(row.get("has_monument_protection")) == "Yes":
         badges.append("Listed monument")
     return badges
+
+
+WOHNLAGE_BADGES = {
+    "gut": "Wohnlage gut",
+    "mittel": "Wohnlage mittel",
+    "einfach": "Wohnlage einfach",
+}
 
 
 def _milieuschutz_badge(value: object) -> str:
@@ -726,6 +738,21 @@ GEO_PRECISION = {
 }
 
 
+WOHNLAGE_PRECISION = {
+    "address": "Matched to the address (Wohnlagen list 2026)",
+    "nearby": "Most common Wohnlage within 75 m",
+    "area": "Most common Wohnlage in the Planungsraum",
+    "postcode": "Most common Wohnlage in the postcode",
+    "district": "Most common Wohnlage in the Bezirk",
+}
+WOHNLAGE_SOURCE = {
+    "nearby": "nearby addresses",
+    "area": "Planungsraum",
+    "postcode": "postcode",
+    "district": "Bezirk",
+}
+
+
 def is_approximate(row: Mapping[str, Any]) -> bool:
     return row.get("geo_precision") in {"postcode", "district"}
 
@@ -737,6 +764,12 @@ def source_facts(row: Mapping[str, Any], sources: Mapping[str, Any] | None = Non
     _add(pairs, "Also on", _text(sources.get("thinkimmo_platforms")))
     precision = _text(row.get("geo_precision"))
     _add(pairs, "Location", GEO_PRECISION.get(precision or "", precision))
+    wohnlage_precision = _text(row.get("wohnlage_precision"))
+    _add(
+        pairs,
+        "Mietspiegel Wohnlage",
+        WOHNLAGE_PRECISION.get(wohnlage_precision or "", wohnlage_precision),
+    )
     _add(pairs, "Geocoded from", _text(sources.get("geocoded_query")))
     _add(pairs, "First seen", _when(row.get("first_seen")))
     _add(pairs, "Last seen", _when(row.get("last_seen")))
@@ -765,6 +798,57 @@ def rent_facts(row: Mapping[str, Any], extras: Mapping[str, Any] | None = None) 
     _add(pairs, "Gross return", _pct(row.get("thinkimmo_gross_return"), 2))
     _add(pairs, "Gross return on current rent", _pct(extras.get("gross_return_current"), 2))
     return pairs
+
+
+def mietspiegel_facts(row: Mapping[str, Any]) -> tuple[Pairs, list[str]]:
+    """Wohnlage, the table row, the estimate inside the span, and the yield at that rent.
+
+    Also returns the Orientierungshilfe features that moved the estimate, as text.
+    """
+    pairs: Pairs = []
+    wohnlage = _text(row.get("wohnlage"))
+    precision = _text(row.get("wohnlage_precision"))
+    if wohnlage:
+        source = WOHNLAGE_SOURCE.get(precision or "")
+        _add(pairs, "Wohnlage", f"{wohnlage} ({source})" if source else wohnlage)
+    reference = listing_reference(row)
+    if reference is None:
+        guess = _number(row.get("mietspiegel_guess_mid"))
+        if guess is not None:
+            _add(pairs, "Year built", "Not stated, guessed")
+            _add(pairs, "Year guessed from", _text(row.get("mietspiegel_guess_basis")))
+            _add(pairs, "Mittelwert, guessed", f"{guess:.2f} €/m²")
+            _add(pairs, "Range over the likely periods", _text(row.get("mietspiegel_guess_range")))
+            rent = _number(row.get("mietspiegel_guess_rent"))
+            _add(pairs, "Rent, guessed", f"{rent:,.0f} € per month" if rent is not None else None)
+            _add(pairs, "Gross yield, guessed", _pct(row.get("mietspiegel_guess_yield"), 2))
+            factor = _number(row.get("kaufpreisfaktor_guess"))
+            _add(pairs, "Kaufpreisfaktor, guessed", f"{factor:.1f}" if factor is not None else None)
+        return pairs, []
+    low, mid, high = reference
+    zeile = _count(row.get("mietspiegel_zeile"))
+    period = _text(row.get("mietspiegel_period"))
+    if zeile:
+        _add(pairs, "Mietspiegel row", f"Zeile {zeile}" + (f", {period}" if period else ""))
+    _add(pairs, "Span", f"{low:.2f} – {high:.2f} €/m²")
+    _add(pairs, "Mittelwert", f"{mid:.2f} €/m²")
+    estimate = orientation(row, low, mid, high)
+    _add(pairs, "Estimated from the features", f"{estimate.value:.2f} €/m²")
+    at_mid = rent_yield(row.get("price"), row.get("living_area"), mid)
+    at_estimate = rent_yield(row.get("price"), row.get("living_area"), estimate.value)
+    if at_mid:
+        _add(pairs, "Rent at the Mittelwert", f"{at_mid.monthly_rent:,.0f} € per month")
+        _add(pairs, "Gross yield at the Mittelwert", _pct(at_mid.gross_yield_pct, 2))
+    if at_estimate:
+        _add(pairs, "Rent at the estimate", f"{at_estimate.monthly_rent:,.0f} € per month")
+        _add(pairs, "Gross yield at the estimate", _pct(at_estimate.gross_yield_pct, 2))
+        factor = at_estimate.price_factor
+        _add(pairs, "Kaufpreisfaktor", f"{factor:.1f}" if factor is not None else None)
+    features = [
+        f"{'+' if item.sign > 0 else '−'} {GROUPS[item.group]}: {item.label}"
+        for item in estimate.merkmale
+    ]
+    return pairs, features
 
 
 def listing_market_facts(row: Mapping[str, Any], extras: Mapping[str, Any] | None = None) -> Pairs:

@@ -322,6 +322,8 @@ title, then from ThinkImmo. `thinkimmo_properties` keeps ThinkImmo's values unch
 | School and vocational certificates per Bezirk (residents 15+) | AfS Mikrozensus report [A I 10 / A I 11 / A VI 2 – j](https://www.statistik-berlin-brandenburg.de/a-i-10-a-i-11-a-vi-2-j) 2025, tables 7.1 and 7.2. The download link changes with each report; update `IMMO_MIKROZENSUS_XLSX_URL` | `immo load-reference education` |
 | Crime per Bezirksregion, 2016–2025 (17 offence groups, cases and cases per 100,000 residents) | [Kriminalitätsatlas](https://www.berlin.de/polizei/service/kriminalitaetsatlas/), Polizei Berlin, `fallzahlen_hz-2016-2025.xlsx` | `immo load-reference crime` |
 | Milieuschutzgebiete (§ 172 Abs. 1 Nr. 2 BauGB) and the share of each Planungsraum they cover | Geoportal Berlin WFS `erhaltungsverordnungsgebiete:erhaltgeb_em` | `immo load-reference milieuschutz-areas` |
+| Berliner Mietspiegel 2026 Wohnlage (einfach, mittel, gut) and West/Ost of every address (about 400,000), with the share per Planungsraum. The Mietspiegel table itself (189 rows, Stichtag 01.09.2025) is seeded by migration 0043 | Geoportal Berlin WFS `wohnlagenadr2026:wohnlagenadr2026`; [Mietspiegeltabelle 2026](https://mietspiegel.berlin.de/) | `immo load-reference mietspiegel` |
+| Bodenrichtwerte (€ per m² of land) of the 1619 zones of the Gutachterausschuss, Stichtag 01.01.2025. Shown on the Flat page (Money tab) and in the Demographics tab Bodenrichtwerte. They price unbuilt land, not a flat | Geoportal Berlin WFS `brw2025:brw_2025_vector` | `immo load-reference bodenrichtwerte` |
 
 ### Demographics
 

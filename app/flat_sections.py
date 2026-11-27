@@ -11,6 +11,7 @@ import streamlit as st
 
 from immo_scanner.config import get_settings
 from immo_scanner.explore import data
+from immo_scanner.explore.bodenrichtwerte import brw_facts, load_for_listing
 from immo_scanner.explore.education import education_references
 from immo_scanner.explore.flat_detail import (
     delta_to_median,
@@ -39,6 +40,7 @@ from immo_scanner.explore.listing_copy import (
     is_approximate,
     layout_facts,
     listing_market_facts,
+    mietspiegel_facts,
     move_in,
     neighbourhood_indicator_facts,
     origin_facts,
@@ -169,6 +171,11 @@ def _origins(plr_id: str) -> dict[str, Any] | None:
     return kiez_summary(load_origin_stats(plr_id))
 
 
+@st.cache_data(ttl=3600)
+def _bodenrichtwerte(listing_id: int) -> pd.DataFrame:
+    return load_for_listing(listing_id)
+
+
 @st.cache_data(ttl=600)
 def _history(listing_id: int) -> pd.DataFrame:
     return data.load_price_history([listing_id])
@@ -248,6 +255,9 @@ _BADGE_COLOURS = {
     "Leasehold": "orange",
     "Listed monument": "violet",
     "New build": "green",
+    "Wohnlage gut": "green",
+    "Wohnlage mittel": "blue",
+    "Wohnlage einfach": "orange",
 }
 
 
@@ -279,13 +289,19 @@ def render_header(listing: dict[str, Any], *, on_page: bool) -> None:
     texts = _texts(listing_id) if listing_id is not None else {}
     url = original_url(listing.get("url"), texts.get("ti_platforms"))
     links = platform_links(texts.get("ti_platforms"), skip_url=url)
-    buttons = st.columns(max(2, len(links) + 2))
+    buttons = st.columns(len(links) + 3)
     if url:
         buttons[0].link_button("Original listing", url, type="primary", help=url)
     else:
         buttons[0].caption("No link to the original listing was saved.")
     for column, (name, link) in zip(buttons[1:], links, strict=False):
         column.link_button(name, link, help=link)
+    query_url = get_settings().mietspiegel_query_url
+    buttons[len(links) + 1].link_button(
+        "Mietspiegelabfrage",
+        query_url,
+        help="Official Berliner Mietspiegel query with the address and all features.",
+    )
     if not on_page and listing_id is not None:
         buttons[-1].page_link(
             "pages/flat.py", label="Open as page", query_params={"listing": str(listing_id)}
@@ -329,7 +345,7 @@ def render_key_figures(listing: dict[str, Any], peers: pd.DataFrame) -> None:
 
     st.markdown(_KEY_FIGURE_CSS, unsafe_allow_html=True)
     box = st.container(key="key-figures")
-    columns = box.columns(4) + box.columns(4)
+    columns = box.columns(5) + box.columns(5)
     columns[0].metric("Price", figures["Price"], border=True)
     columns[1].metric(
         "€/m²",
@@ -342,7 +358,8 @@ def render_key_figures(listing: dict[str, Any], peers: pd.DataFrame) -> None:
     )
     columns[2].metric("Living area", figures["Living area"], border=True)
     columns[3].metric("Rooms", figures["Rooms"], border=True)
-    columns[4].metric(
+    _mietspiegel_figure(columns[4], listing)
+    columns[5].metric(
         "Score",
         figures["Score"],
         delta=None if place is None else f"#{place[0]} of {place[1]}",
@@ -353,7 +370,7 @@ def render_key_figures(listing: dict[str, Any], peers: pd.DataFrame) -> None:
         "The rank is among all active listings. The Score tab explains each part.",
         border=True,
     )
-    columns[5].metric(
+    columns[6].metric(
         "Of market value",
         figures["Of market value"],
         delta=None if market is None else f"{market - 100:+.0f}%",
@@ -370,7 +387,7 @@ def render_key_figures(listing: dict[str, Any], peers: pd.DataFrame) -> None:
         for label, value in (("Workplace 1", work), ("Workplace 2", work2))
         if value is not None
     )
-    columns[6].metric(
+    columns[7].metric(
         "Commute",
         figures["Commute"],
         delta=None if commute_delta is None else f"{commute_delta:+.0f} min",
@@ -381,13 +398,55 @@ def render_key_figures(listing: dict[str, Any], peers: pd.DataFrame) -> None:
         border=True,
     )
     status, when, reason = move_in(listing)
-    columns[7].metric(
+    columns[8].metric(
         "Move-in",
         status,
         delta=when,
         delta_color="off",
         delta_arrow="off",
         help=reason,
+        border=True,
+    )
+    yield_pct = _number(listing.get("mietspiegel_yield"))
+    factor = _number(listing.get("kaufpreisfaktor"))
+    guessed = yield_pct is None and _number(listing.get("mietspiegel_guess_yield")) is not None
+    if guessed:
+        yield_pct = _number(listing.get("mietspiegel_guess_yield"))
+        factor = _number(listing.get("kaufpreisfaktor_guess"))
+    note = " The year built is not stated, so the likely periods are mixed (a guess)." * guessed
+    columns[9].metric(
+        "Yield (Mietspiegel)",
+        "–" if yield_pct is None else f"{'≈ ' if guessed else ''}{yield_pct:.2f}%",
+        delta=None if factor is None else f"Faktor {factor:.1f}",
+        delta_color="off",
+        delta_arrow="off",
+        help="Twelve months of the Mietspiegel rent (estimate inside the span) over the "
+        "asking price, before costs. The Kaufpreisfaktor is the price over one year of rent."
+        + note,
+        border=True,
+    )
+
+
+def _mietspiegel_figure(column: Any, listing: dict[str, Any]) -> None:
+    mid = _number(listing.get("mietspiegel_mid"))
+    guessed = mid is None and _number(listing.get("mietspiegel_guess_mid")) is not None
+    if guessed:
+        mid = _number(listing.get("mietspiegel_guess_mid"))
+    tid = _str(listing, "thinkimmo_id")
+    market = _number((_extras(tid) if tid else {}).get("estimated_rent_per_m2"))
+    column.metric(
+        "Mietspiegel €/m²",
+        "–" if mid is None else f"{'≈ ' if guessed else ''}{mid:.2f} €",
+        delta=None if mid is None or market is None else f"{market - mid:+.2f} € market",
+        delta_color="off",
+        delta_description="ThinkImmo rent estimate minus the Mittelwert",
+        help="Mittelwert of the Berliner Mietspiegel 2026 for the Wohnlage, year built and "
+        "size, nettokalt per m² and month. The Money tab shows the span and the estimate."
+        + (
+            " The year built is not stated, so this mixes the likely periods (a guess)."
+            if guessed
+            else ""
+        ),
         border=True,
     )
 
@@ -911,6 +970,61 @@ def _market_chart(listing: dict[str, Any], extras: dict[str, Any]) -> None:
     st.caption("Market estimate, range, district, Berlin and similar listings come from ThinkImmo.")
 
 
+def _bodenrichtwert(listing: dict[str, Any]) -> None:
+    st.markdown("#### Bodenrichtwert")
+    listing_id = _id(listing)
+    zones = _bodenrichtwerte(listing_id) if listing_id is not None else pd.DataFrame()
+    pairs = brw_facts(zones, listing.get("price_per_m2"))
+    if not pairs:
+        st.caption(
+            "No Bodenrichtwert for this location. Run `immo load-reference bodenrichtwerte` "
+            "to load the zones; a flat without a map position has none."
+        )
+        return
+    facts(pairs)
+    if is_approximate(listing):
+        st.warning("The location is approximate, so the zone may be a neighbouring one.")
+    st.caption(
+        "Average land value in € per m² of plot for the zone, from the Gutachterausschuss "
+        "für Grundstückswerte in Berlin (Geoportal Berlin). It prices unbuilt land, not "
+        "a flat, so use it as a guide to the location. The ratio sets the asking price per "
+        "m² of living space against it."
+    )
+
+
+def _mietspiegel(listing: dict[str, Any], query_url: str) -> None:
+    st.markdown("#### Mietspiegel 2026")
+    pairs, features = mietspiegel_facts(listing)
+    if pairs:
+        facts(pairs)
+    if features:
+        st.markdown(
+            "**Features that move the estimate**  \n"
+            + "  \n".join(html.escape(item) for item in features)
+        )
+    if not _str(listing, "wohnlage"):
+        st.caption(
+            "No Wohnlage yet. Run `immo load-reference mietspiegel` to load the address list."
+        )
+    elif _number(listing.get("mietspiegel_guess_mid")) is not None:
+        st.caption(
+            "The year built is not stated. The figures mix the table rows of the likely "
+            "periods, weighted by the years of known flats nearby or by a hint in the "
+            "listing. Enter the real year in the official query to get the exact row."
+        )
+    elif _number(listing.get("mietspiegel_mid")) is None:
+        st.caption(
+            "No Mietspiegel row: the year built or the living area is missing, the flat was "
+            "finished after 2024, or it is a 1973 to 1990 building without West or Ost."
+        )
+    st.caption(
+        "Nettokaltmiete per m² and month for non-price-bound flats. The estimate places the "
+        "flat in the span with the Orientierungshilfe from the features the listing states "
+        "(each group moves it 20% of the half span), so treat it as a rough guide."
+    )
+    st.link_button("Mietspiegelabfrage", query_url, help=query_url)
+
+
 def _money(listing: dict[str, Any]) -> None:
     settings = get_settings()
     tid = _str(listing, "thinkimmo_id")
@@ -967,10 +1081,14 @@ def _money(listing: dict[str, Any]) -> None:
 
     _market_chart(listing, extras)
 
+    _bodenrichtwert(listing)
+
     rent = rent_facts(listing, extras)
     if rent:
         st.markdown("#### If you let it")
         facts(rent)
+
+    _mietspiegel(listing, settings.mietspiegel_query_url)
 
     st.markdown("#### Price history")
     listing_id = _id(listing)

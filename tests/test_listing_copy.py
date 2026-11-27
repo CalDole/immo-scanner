@@ -15,6 +15,7 @@ from immo_scanner.explore.listing_copy import (
     listing_choice,
     listing_id_from_chart,
     listing_id_from_map,
+    mietspiegel_facts,
     move_in,
     neighbourhood_indicator_facts,
     original_url,
@@ -215,6 +216,65 @@ def test_status_badges_flag_decisive_facts():
         "Milieuschutz not stated",
     ]
     assert "Deactivated" not in status_badges({"status": "active", "thinkimmo_active": None})
+    assert status_badges({"milieuschutz": "No", "wohnlage": "gut"}) == [
+        "Rental status not stated",
+        "No Milieuschutz",
+        "Wohnlage gut",
+    ]
+
+
+def test_mietspiegel_facts():
+    row = {
+        "wohnlage": "mittel",
+        "wohnlage_precision": "postcode",
+        "year_built": 1935,
+        "living_area": 60,
+        "price": 300000,
+        "has_balcony": True,
+        "mietspiegel_zeile": 81,
+        "mietspiegel_period": "1919 bis 1949",
+        "mietspiegel_low": 5.90,
+        "mietspiegel_mid": 7.30,
+        "mietspiegel_high": 9.55,
+    }
+    pairs, features = mietspiegel_facts(row)
+    facts = dict(pairs)
+    assert facts["Wohnlage"] == "mittel (postcode)"
+    assert facts["Mietspiegel row"] == "Zeile 81, 1919 bis 1949"
+    assert facts["Span"] == "5.90 – 9.55 €/m²"
+    assert facts["Mittelwert"] == "7.30 €/m²"
+    assert facts["Estimated from the features"] == "7.75 €/m²"
+    assert facts["Rent at the estimate"] == "465 € per month"
+    assert facts["Gross yield at the estimate"] == "1.86%"
+    assert facts["Kaufpreisfaktor"] == "53.8"
+    assert features == ["+ Wohnung: Balcony, terrace or loggia"]
+
+
+def test_mietspiegel_facts_with_a_guessed_year():
+    row = {
+        "wohnlage": "mittel",
+        "mietspiegel_guess_mid": 8.5,
+        "mietspiegel_guess_range": "7.30 – 9.80 €",
+        "mietspiegel_guess_basis": "Planungsraum, 12 flats with a known year",
+        "mietspiegel_guess_rent": 510.0,
+        "mietspiegel_guess_yield": 2.04,
+        "kaufpreisfaktor_guess": 49.0,
+    }
+    pairs, features = mietspiegel_facts(row)
+    facts = dict(pairs)
+    assert facts["Year built"] == "Not stated, guessed"
+    assert facts["Mittelwert, guessed"] == "8.50 €/m²"
+    assert facts["Range over the likely periods"] == "7.30 – 9.80 €"
+    assert facts["Gross yield, guessed"] == "2.04%"
+    assert facts["Kaufpreisfaktor, guessed"] == "49.0"
+    assert features == []
+
+
+def test_mietspiegel_facts_without_a_row():
+    pairs, features = mietspiegel_facts({"wohnlage": "gut", "wohnlage_precision": "address"})
+    assert pairs == [("Wohnlage", "gut")]
+    assert features == []
+    assert mietspiegel_facts({}) == ([], [])
 
 
 def test_age_class_and_school_facts():

@@ -35,6 +35,8 @@ from immo_scanner.explore.scoring import (
     with_origin_neighborhood_scores,
     with_safety_neighborhood_scores,
     with_school_type_neighborhood_score,
+    with_wohnlage_neighborhood_score,
+    wohnlage_score,
 )
 
 
@@ -303,3 +305,36 @@ def test_school_type_score_is_added_to_the_listing_features_sql():
     assert "AS school_type_score" not in current
     with pytest.raises(RuntimeError):
         with_school_type_neighborhood_score(sql)
+
+
+def test_wohnlage_score():
+    assert wohnlage_score("gut") == 1.0
+    assert wohnlage_score("mittel") == 0.5
+    assert wohnlage_score("einfach") == 0.0
+    assert wohnlage_score(None) is None
+    assert wohnlage_score("unknown") is None
+    sub = next(item for item in SUBSCORES if item.column == "wohnlage_score")
+    assert sub.group == "neighborhood_score"
+
+
+def test_wohnlage_score_is_added_to_the_listing_features_sql():
+    from importlib.util import module_from_spec, spec_from_file_location
+    from pathlib import Path
+
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "src/immo_scanner/db/alembic/versions/0038_milieuschutz.py"
+    )
+    spec = spec_from_file_location("milieuschutz_status_sql", path)
+    migration = module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    current = migration._listing_features_sql()
+    sql = with_wohnlage_neighborhood_score(current)
+    assert "l.wohnlage,\n    l.wohnlage_region,\n    l.wohnlage_precision," in sql
+    assert "CASE base.wohnlage WHEN 'gut' THEN 1.0" in sql
+    assert "AS mietspiegel_mid" in sql
+    assert "LEFT JOIN mietspiegel_rows msp" in sql
+    assert "(s.wohnlage_score IS NOT NULL)::int" in sql
+    assert "wohnlage_score" not in current
+    with pytest.raises(RuntimeError):
+        with_wohnlage_neighborhood_score(sql)

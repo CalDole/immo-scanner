@@ -46,6 +46,11 @@ class Listing(Base):
     # Yes | Closeby | No from the street list. In quarter when only the Planungsraum overlaps
     # a Milieuschutzgebiet. Empty when neither is known.
     milieuschutz: Mapped[str | None] = mapped_column(String(16))
+    # Mietspiegel 2026: einfach | mittel | gut, and West | Ost for the 1973 to 1990 rows.
+    wohnlage: Mapped[str | None] = mapped_column(String(8))
+    wohnlage_region: Mapped[str | None] = mapped_column(String(4))
+    # address | nearby | area
+    wohnlage_precision: Mapped[str | None] = mapped_column(String(8))
 
     snapshots: Mapped[list["ListingSnapshot"]] = relationship(
         back_populates="listing", order_by="ListingSnapshot.scraped_at"
@@ -303,6 +308,58 @@ class MilieuschutzGebiet(Base):
     in_force: Mapped[date | None] = mapped_column(Date)
     area_ha: Mapped[float | None] = mapped_column(Float)
     geom = mapped_column(Geometry("MULTIPOLYGON", srid=4326, spatial_index=True), nullable=False)
+
+
+class Bodenrichtwert(Base):
+    """One Bodenrichtwertzone of the Gutachterausschuss Berlin, € per m² of land."""
+
+    __tablename__ = "bodenrichtwerte"
+
+    brwid: Mapped[str] = mapped_column(String(32), primary_key=True)
+    brw: Mapped[float] = mapped_column(Float)
+    nutzung: Mapped[str | None] = mapped_column(Text)
+    nutzung_code: Mapped[str | None] = mapped_column(String(16))
+    gfz: Mapped[float | None] = mapped_column(Float)
+    stichtag: Mapped[date | None] = mapped_column(Date)
+    bezirk: Mapped[str | None] = mapped_column(Text)
+    beitragszustand: Mapped[str | None] = mapped_column(Text)
+    geom = mapped_column(Geometry("MULTIPOLYGON", srid=4326, spatial_index=True), nullable=False)
+
+
+class MietspiegelRow(Base):
+    """One Zeile of the Berliner Mietspiegeltabelle 2026, € per m² Nettokaltmiete."""
+
+    __tablename__ = "mietspiegel_rows"
+
+    zeile: Mapped[int] = mapped_column(Integer, primary_key=True)
+    wohnlage: Mapped[str] = mapped_column(String(8))
+    period: Mapped[str] = mapped_column(Text)
+    year_from: Mapped[int | None] = mapped_column(Integer)
+    year_to: Mapped[int | None] = mapped_column(Integer)
+    region: Mapped[str | None] = mapped_column(String(4))
+    area_from: Mapped[float | None] = mapped_column(Float)
+    area_to: Mapped[float | None] = mapped_column(Float)
+    low: Mapped[float] = mapped_column(Float)
+    mid: Mapped[float] = mapped_column(Float)
+    high: Mapped[float] = mapped_column(Float)
+
+
+class MietspiegelWohnlage(Base):
+    """Wohnlage of one Berlin address (Geoportal, Wohnlagen nach Adressen 2026)."""
+
+    __tablename__ = "mietspiegel_wohnlagen"
+
+    schluessel: Mapped[str] = mapped_column(String(16), primary_key=True)
+    plz: Mapped[str | None] = mapped_column(String(5))
+    strasse: Mapped[str] = mapped_column(Text)
+    street_key: Mapped[str] = mapped_column(String(200), index=True)
+    hnr: Mapped[str | None] = mapped_column(String(16))
+    house_number: Mapped[int | None] = mapped_column(Integer)
+    wol: Mapped[str] = mapped_column(String(8))
+    region: Mapped[str | None] = mapped_column(String(4))
+    bezirk: Mapped[str | None] = mapped_column(Text)
+    plr_name: Mapped[str | None] = mapped_column(Text)
+    geom = mapped_column(Geometry("POINT", srid=4326, spatial_index=True), nullable=False)
 
 
 class LorPlanungsraum(Base):

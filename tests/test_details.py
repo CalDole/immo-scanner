@@ -150,3 +150,15 @@ def test_parse_kleinanzeigen_ad():
         "https://img.kleinanzeigen.de/api/v1/prod-ads/images/aa/one?rule=$_57.AUTO",
         "https://img.kleinanzeigen.de/api/v1/prod-ads/images/bb/two?rule=$_57.AUTO",
     ]
+
+
+def test_immowelt_expose_with_captcha_script_is_not_a_challenge():
+    from immo_scanner.details.immowelt import STORE_ID
+    from immo_scanner.details.runner import is_challenge
+
+    loaded = f'<script src="https://captcha-delivery.com/c.js"></script><div id="{STORE_ID}"></div>'
+    assert is_challenge("immowelt", loaded) is False
+    assert (
+        is_challenge("immowelt", '<iframe src="https://captcha-delivery.com/captcha/"></iframe>')
+        is True
+    )

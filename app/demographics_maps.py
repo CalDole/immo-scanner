@@ -105,6 +105,8 @@ def format_value(value: object, unit: str) -> str:
         return "no data"
     if unit == "eur":
         return f"{value:,.0f} €".replace(",", ".")
+    if unit == "eur_cents":
+        return f"{value:.2f} €".replace(".", ",")
     if unit in {"count", "rate"}:
         return f"{value:,.0f}".replace(",", ".")
     if unit == "score":

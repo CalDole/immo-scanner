@@ -418,6 +418,10 @@ table_columns = [
     "detail", "original",
     "total_score", "price", "living_area", "building_age_years", "avg_commute_minutes",
     "address", "milieuschutz", "title",
+    "wohnlage", "mietspiegel_mid", "mietspiegel_range", "mietspiegel_estimate",
+    "mietspiegel_rent", "mietspiegel_yield", "kaufpreisfaktor",
+    "mietspiegel_guess_mid", "mietspiegel_guess_range", "mietspiegel_guess_rent",
+    "mietspiegel_guess_yield", "kaufpreisfaktor_guess", "mietspiegel_guess_basis",
     "available_from", "rented_label",
     "distance_score", "building_score", "flat_score", "parking_score",
     "neighborhood_score", "commute_score", "energy_class_score", "hausgeld_score",
@@ -426,7 +430,7 @@ table_columns = [
     "bathrooms_score", "kitchen_score", "education_score", "school_type_score",
     "tolerance_score",
     "origin_diversity_score", "citizenship_score", "oic_score",
-    "crime_score", "incident_score",
+    "crime_score", "incident_score", "wohnlage_score",
     "source", "bezirk", "ortsteil", "prognoseraum", "kiez",
     "rooms", "bedrooms", "bathrooms", "apartment_type", "floor", "total_floors", "year_built",
     "last_renovation_year", "property_condition",
@@ -486,6 +490,63 @@ st.dataframe(
         "title": st.column_config.TextColumn("Name"),
         "address": st.column_config.TextColumn("Address", width="large"),
         "milieuschutz": st.column_config.TextColumn("Milieuschutz"),
+        "wohnlage": st.column_config.TextColumn(
+            "Wohnlage", help="Berliner Mietspiegel 2026 Wohnlage of the address."
+        ),
+        "mietspiegel_mid": st.column_config.NumberColumn(
+            "Mietspiegel €/m²",
+            format="%.2f €",
+            help="Mittelwert of the Mietspiegel 2026 row for this Wohnlage, year built and "
+            "size. Nettokaltmiete per m² and month.",
+        ),
+        "mietspiegel_range": st.column_config.TextColumn(
+            "Mietspiegel span", help="Lower and upper bound of the Mietspiegel row."
+        ),
+        "mietspiegel_estimate": st.column_config.NumberColumn(
+            "Mietspiegel est. €/m²",
+            format="%.2f €",
+            help="Place in the span from the features the listing states "
+            "(Orientierungshilfe, rough).",
+        ),
+        "mietspiegel_rent": st.column_config.NumberColumn(
+            "Mietspiegel rent",
+            format="%.0f €",
+            help="Estimated €/m² times the living area, per month.",
+        ),
+        "mietspiegel_yield": st.column_config.NumberColumn(
+            "Yield (Mietspiegel)",
+            format="%.2f%%",
+            help="Twelve months of the Mietspiegel rent over the asking price.",
+        ),
+        "kaufpreisfaktor": st.column_config.NumberColumn(
+            "Kaufpreisfaktor",
+            format="%.1f",
+            help="Asking price over one year of the Mietspiegel rent.",
+        ),
+        "mietspiegel_guess_mid": st.column_config.NumberColumn(
+            "Mietspiegel €/m² (year guessed)",
+            format="%.2f €",
+            help="For flats without a year built: the Mittelwert of the table rows of the "
+            "likely periods, weighted by the years of known flats nearby. A guess.",
+        ),
+        "mietspiegel_guess_range": st.column_config.TextColumn(
+            "Guessed range", help="Lowest to highest Mittelwert among the likely periods."
+        ),
+        "mietspiegel_guess_rent": st.column_config.NumberColumn(
+            "Rent (year guessed)", format="%.0f €", help="Guessed €/m² times the living area."
+        ),
+        "mietspiegel_guess_yield": st.column_config.NumberColumn(
+            "Yield (year guessed)",
+            format="%.2f%%",
+            help="Twelve months of the guessed rent over the asking price.",
+        ),
+        "kaufpreisfaktor_guess": st.column_config.NumberColumn(
+            "Kaufpreisfaktor (year guessed)", format="%.1f"
+        ),
+        "mietspiegel_guess_basis": st.column_config.TextColumn(
+            "Year guessed from", help="What the guess of the year built rests on."
+        ),
+        "wohnlage_score": st.column_config.NumberColumn("Wohnlage score", format="%.2f"),
         "distance_score": st.column_config.NumberColumn("Distance score", format="%.2f"),
         "building_score": st.column_config.NumberColumn("Building score", format="%.2f"),
         "flat_score": st.column_config.NumberColumn("Flat score", format="%.2f"),

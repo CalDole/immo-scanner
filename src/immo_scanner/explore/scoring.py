@@ -57,6 +57,7 @@ INCIDENT_WINDOW_YEARS = 3.0
 # Schultypisierungsstufe of nearby secondary schools. Stufe 1 → 1, Stufe 7 → 0.
 SCHOOL_TYPE_BEST = 1.0
 SCHOOL_TYPE_WORST = 7.0
+WOHNLAGE_SCORE = {"gut": 1.0, "mittel": 0.5, "einfach": 0.0}
 
 
 def _num(value: Any) -> float | None:
@@ -260,6 +261,13 @@ def school_type_score(stufe: Any) -> float | None:
     return max(0.0, min(1.0, (SCHOOL_TYPE_WORST - value) / span))
 
 
+def wohnlage_score(wohnlage: Any) -> float | None:
+    """Mietspiegel 2026 Wohnlage. gut → 1, mittel → 0.5, einfach → 0."""
+    if not isinstance(wohnlage, str):
+        return None
+    return WOHNLAGE_SCORE.get(wohnlage.strip().casefold())
+
+
 def tolerance_score(shares: dict[str, float | None]) -> float | None:
     """`shares` are Zweitstimmen in percent (0–100). Missing parties count as 0."""
     if not any(_num(shares.get(party)) is not None for party in TOLERANCE_WEIGHTS):
@@ -412,6 +420,12 @@ SUBSCORES: tuple[SubScore, ...] = (
         f"{INCIDENT_WINDOW_YEARS:.0f} years, placed at a street or station. "
         f"0 = 1, {INCIDENT_RATE_ZERO:g} or more = 0. The register counts what is reported. "
         f"Areas under {INCIDENT_MIN_POPULATION} residents are left out",
+    ),
+    SubScore(
+        "wohnlage_score",
+        "neighborhood_score",
+        "Wohnlage",
+        "Berliner Mietspiegel 2026 Wohnlage of the address: gut = 1, mittel = 0.5, einfach = 0",
     ),
 )
 
@@ -992,5 +1006,87 @@ def with_school_type_neighborhood_score(sql: str) -> str:
     return sql.replace(
         _INCIDENT_JOIN_END,
         ") incident_counts ON incident_counts.plr_id = base.plr_id" + _SCHOOL_TYPE_JOIN + ") s) g",
+        1,
+    )
+
+
+_NEIGHBORHOOD_WITH_WOHNLAGE = """\
+    (COALESCE(s.education_score, 0) + COALESCE(s.tolerance_score, 0)
+        + COALESCE(s.origin_diversity_score, 0) + COALESCE(s.citizenship_score, 0)
+        + COALESCE(s.oic_score, 0)
+        + COALESCE(s.crime_score, 0) + COALESCE(s.incident_score, 0)
+        + COALESCE(s.school_type_score, 0) + COALESCE(s.wohnlage_score, 0))
+    / NULLIF(
+        (s.education_score IS NOT NULL)::int
+        + (s.tolerance_score IS NOT NULL)::int
+        + (s.origin_diversity_score IS NOT NULL)::int
+        + (s.citizenship_score IS NOT NULL)::int
+        + (s.oic_score IS NOT NULL)::int
+        + (s.crime_score IS NOT NULL)::int
+        + (s.incident_score IS NOT NULL)::int
+        + (s.school_type_score IS NOT NULL)::int
+        + (s.wohnlage_score IS NOT NULL)::int,
+        0
+    ) AS neighborhood_score"""
+
+_LISTING_MILIEUSCHUTZ = "    l.milieuschutz,\n"
+_SCHOOL_TYPE_SCORE_END = "        AS school_type_score\nFROM (WITH latest AS ("
+_SCHOOL_TYPE_JOIN_END = ") school_type ON true\n) s) g"
+
+
+def _wohnlage_columns() -> str:
+    cases = " ".join(f"WHEN '{name}' THEN {value:.1f}" for name, value in WOHNLAGE_SCORE.items())
+    return f"""\
+    CASE base.wohnlage {cases} END AS wohnlage_score,
+    msp.zeile AS mietspiegel_zeile,
+    msp.period AS mietspiegel_period,
+    msp.low AS mietspiegel_low,
+    msp.mid AS mietspiegel_mid,
+    msp.high AS mietspiegel_high
+"""
+
+
+_MIETSPIEGEL_JOIN = """
+LEFT JOIN mietspiegel_rows msp
+    ON msp.wohnlage = base.wohnlage
+   AND base.year_built IS NOT NULL
+   AND base.living_area > 0
+   AND (msp.year_from IS NULL OR base.year_built >= msp.year_from)
+   AND (msp.year_to IS NULL OR base.year_built <= msp.year_to)
+   AND (msp.region IS NULL OR msp.region = base.wohnlage_region)
+   AND (msp.area_from IS NULL OR base.living_area >= msp.area_from)
+   AND (msp.area_to IS NULL OR base.living_area < msp.area_to)
+"""
+
+
+def with_wohnlage_neighborhood_score(sql: str) -> str:
+    """Add Wohnlage, the Mietspiegel Zeile and the Wohnlage score to the neighbourhood mean.
+
+    Expects the listing_features SQL that already has the Schultypisierung score and the
+    Milieuschutz column. The join reads `mietspiegel_rows`, seeded by the same migration.
+    """
+    if sql.count(_NEIGHBORHOOD_WITH_SCHOOL_TYPE) != 1:
+        raise RuntimeError("listing_features SQL no longer has the eight-input neighbourhood score")
+    if sql.count(_LISTING_MILIEUSCHUTZ) != 1:
+        raise RuntimeError("listing_features SQL no longer has one Milieuschutz column")
+    if sql.count(_SCHOOL_TYPE_SCORE_END) != 1:
+        raise RuntimeError("listing_features SQL no longer ends the school type score as expected")
+    if sql.count(_SCHOOL_TYPE_JOIN_END) != 1:
+        raise RuntimeError("listing_features SQL no longer ends the school type join as expected")
+    sql = sql.replace(_NEIGHBORHOOD_WITH_SCHOOL_TYPE, _NEIGHBORHOOD_WITH_WOHNLAGE, 1)
+    sql = sql.replace(
+        _LISTING_MILIEUSCHUTZ,
+        _LISTING_MILIEUSCHUTZ
+        + "    l.wohnlage,\n    l.wohnlage_region,\n    l.wohnlage_precision,\n",
+        1,
+    )
+    sql = sql.replace(
+        _SCHOOL_TYPE_SCORE_END,
+        "        AS school_type_score,\n" + _wohnlage_columns() + "FROM (WITH latest AS (",
+        1,
+    )
+    return sql.replace(
+        _SCHOOL_TYPE_JOIN_END,
+        ") school_type ON true" + _MIETSPIEGEL_JOIN + ") s) g",
         1,
     )

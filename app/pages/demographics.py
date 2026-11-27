@@ -34,6 +34,12 @@ from demographics_maps import (
     threshold_hide,
 )
 
+from immo_scanner.explore.bodenrichtwerte import (
+    load_nutzungen,
+    load_zones,
+    plr_means,
+    zone_tooltips,
+)
 from immo_scanner.explore.crime import crime_trend, load_crime
 from immo_scanner.explore.demographics import (
     indicator_catalog,
@@ -64,6 +70,7 @@ from immo_scanner.explore.incidents import (
     unplaced_counts,
     window_years,
 )
+from immo_scanner.explore.mietspiegel import plr_reference_rents, wohnlage_shares
 from immo_scanner.explore.milieuschutz import load_coverage, load_gebiete
 from immo_scanner.explore.origins import (
     area_totals,
@@ -76,6 +83,7 @@ from immo_scanner.explore.origins import (
 from immo_scanner.explore.prices import load_average_price_per_m2, overall_mean
 from immo_scanner.reference.crime import OFFENSES
 from immo_scanner.reference.gymnasium_education import pass_rate_values
+from immo_scanner.reference.mietspiegel import LATEST_YEAR
 from immo_scanner.reference.origins import MIN_RESIDENTS
 
 COMBINED_MAP_STATE_KEY = "demographics_combined_map_snapshot"
@@ -1644,6 +1652,285 @@ def render_prices(show_map: bool) -> None:
     )
 
 
+_WOHNLAGE_RAMPS = {"gut": "Greens", "mittel": "Blues", "einfach": "Oranges", "ost": "Purples"}
+
+
+def _mietspiegel_tooltips(shares: pd.DataFrame, rents: pd.DataFrame | None) -> dict[str, str]:
+    rent_of = {} if rents is None else dict(zip(rents["area_id"], rents["value"], strict=False))
+    tooltips = {}
+    for record in shares.to_dict("records"):
+        lines = [
+            f"{wol}: {format_value(record.get(wol), 'pct')}" for wol in ("gut", "mittel", "einfach")
+        ]
+        rent = rent_of.get(record["area_id"])
+        if rent is not None and pd.notna(rent):
+            lines.insert(0, f"Mittelwert: {rent:.2f} €/m²")
+        tooltips[record["area_id"]] = "<br/>".join(lines)
+    return tooltips
+
+
+def render_mietspiegel(show_map: bool) -> None:
+    st.subheader("Berliner Mietspiegel 2026")
+    st.caption(
+        "Wohnlage of every Berlin address from the Mietspiegel 2026 address list, "
+        "summed per Planungsraum. The reference rent weights the Mittelwert of each "
+        "Wohnlage by its share of addresses, for the year built and size you choose. "
+        "Nettokaltmiete per m² and month, Stichtag 1 September 2025."
+    )
+    shares = wohnlage_shares(data)
+    if shares.empty:
+        st.info("No Wohnlagen loaded. Run `immo load-reference mietspiegel` first.")
+        return
+    mode = st.radio(
+        "Show",
+        ["Wohnlage mix", "Reference rent"],
+        horizontal=True,
+        key="mietspiegel_mode",
+    )
+    rents = None
+    if mode == "Wohnlage mix":
+        labels = {
+            "gut": "Wohnlage gut",
+            "mittel": "Wohnlage mittel",
+            "einfach": "Wohnlage einfach",
+            "ost": "Addresses on the Ost table (1973 to 1990)",
+        }
+        choice = st.selectbox(
+            "Share of addresses", list(labels), format_func=labels.get, key="mietspiegel_wohnlage"
+        )
+        values = shares[["area_id", choice]].rename(columns={choice: "value"})
+        unit, label, ramp = "pct", labels[choice], _WOHNLAGE_RAMPS[choice]
+        legend = "% of addresses"
+    else:
+        controls = st.columns(2)
+        year = controls[0].slider("Year built", 1900, LATEST_YEAR, 1960, key="mietspiegel_year")
+        area = controls[1].slider("Living area (m²)", 20, 150, 70, step=5, key="mietspiegel_area")
+        rents = plr_reference_rents(shares, year, area)
+        values = rents[["area_id", "value"]]
+        unit, ramp = "eur_cents", "Reds"
+        label = f"Mittelwert for {area} m², built {year}"
+        legend = "€/m² nettokalt"
+        known = rents["value"].dropna()
+        figures = st.columns(3)
+        figures[0].metric("Lowest", f"{known.min():.2f} €" if not known.empty else "–")
+        figures[1].metric("Median", f"{known.median():.2f} €" if not known.empty else "–")
+        figures[2].metric("Highest", f"{known.max():.2f} €" if not known.empty else "–")
+    overlays.append(
+        Overlay(
+            "mietspiegel",
+            "Mietspiegel",
+            label,
+            unit,
+            "plr",
+            values,
+            "Berliner Mietspiegel 2026, Wohnlagen address list · Planungsraum level",
+            ramp,
+        )
+    )
+    if show_map:
+        edges = quantile_bins(values["value"])
+        layers = [
+            choropleth_layer(
+                feature_collection(
+                    plr_areas,
+                    values,
+                    edges,
+                    ramp,
+                    0.75,
+                    unit,
+                    label,
+                    tooltips=_mietspiegel_tooltips(shares, rents),
+                ),
+                "mietspiegel_fill",
+            ),
+            outline_layer(bezirk_areas, "mietspiegel_bezirke"),
+        ]
+        focus = focus_layer(plr_areas, focus_plr, "mietspiegel_focus")
+        if focus is not None:
+            layers.append(focus)
+        st.pydeck_chart(
+            deck(layers, view_state=focus_view(plr_areas, focus_plr)),
+            height=560,
+            key="mietspiegel_map",
+        )
+        st.html(legend_html(edges, ramp, unit, legend))
+    if rents is not None:
+        st.caption(
+            "Planungsräume where most addresses are on the Ost table use the 1973 to 1990 Ost "
+            "rows. The Mietspiegel has no row for flats finished after 2024."
+        )
+    table = shares.merge(plr_areas[["area_id", "name", "bezirk"]], on="area_id", how="left")
+    columns = ["name", "bezirk", "gut", "mittel", "einfach", "ost"]
+    if rents is not None:
+        table = table.merge(rents[["area_id", "value"]], on="area_id", how="left")
+        columns.insert(2, "value")
+    sort = "value" if rents is not None else "gut"
+    st.dataframe(
+        table[columns].sort_values([sort, "name"], ascending=[False, True], na_position="last"),
+        hide_index=True,
+        use_container_width=True,
+        column_config={
+            "name": st.column_config.TextColumn("Planungsraum"),
+            "bezirk": st.column_config.TextColumn("Bezirk"),
+            "value": st.column_config.NumberColumn("Mittelwert €/m²", format="%.2f"),
+            "gut": st.column_config.NumberColumn("gut", format="%.0f%%"),
+            "mittel": st.column_config.NumberColumn("mittel", format="%.0f%%"),
+            "einfach": st.column_config.NumberColumn("einfach", format="%.0f%%"),
+            "ost": st.column_config.NumberColumn("Ost table", format="%.0f%%"),
+        },
+    )
+
+
+BRW_MODES = ["Zones", "Planungsraum mean"]
+BRW_SOURCE = (
+    "Source: Gutachterausschuss für Grundstückswerte in Berlin, Bodenrichtwerte zum "
+    "Stichtag 01.01.2025 (Geoportal Berlin)"
+)
+
+
+@st.cache_data(ttl=3600)
+def brw_nutzungen() -> pd.DataFrame:
+    return load_nutzungen()
+
+
+@st.cache_data(ttl=3600)
+def brw_zones(codes: tuple[str, ...]) -> pd.DataFrame:
+    return load_zones(codes)
+
+
+@st.cache_data(ttl=3600)
+def brw_plr_means(codes: tuple[str, ...]) -> pd.DataFrame:
+    return plr_means(codes)
+
+
+def render_bodenrichtwerte(show_map: bool) -> None:
+    st.subheader("Bodenrichtwerte")
+    st.caption(
+        "Average land value in € per m² of plot for each Bodenrichtwertzone. It prices "
+        "unbuilt land, not a flat, so read it as a measure of how expensive the location is. "
+        "Zones show the official areas; the Planungsraum mean weights each zone by the area "
+        "it covers in the Planungsraum."
+    )
+    nutzungen = brw_nutzungen()
+    if nutzungen.empty:
+        st.info("No Bodenrichtwerte loaded. Run `immo load-reference bodenrichtwerte`.")
+        return
+    labels = dict(zip(nutzungen["nutzung_code"], nutzungen["nutzung"], strict=True))
+    counts = dict(zip(nutzungen["nutzung_code"], nutzungen["zones"], strict=True))
+    codes = list(labels)
+    controls = st.columns([2, 1])
+    code = controls[0].selectbox(
+        "Nutzung",
+        codes,
+        index=codes.index("W") if "W" in codes else 0,
+        format_func=lambda key: f"{labels[key]} ({int(counts[key])} zones)",
+        key="brw_nutzung",
+    )
+    mode = controls[1].radio("Show", BRW_MODES, horizontal=True, key="brw_mode")
+    zones = brw_zones((code,))
+    if zones.empty:
+        st.info("No zones for this Nutzung.")
+        return
+    means = brw_plr_means((code,))
+    label = f"Bodenrichtwert ({code})"
+
+    figures = st.columns(4)
+    figures[0].metric("Zones", f"{len(zones):,}")
+    figures[1].metric("Median", format_value(zones["value"].median(), "eur") + "/m²")
+    figures[2].metric("Lowest", format_value(zones["value"].min(), "eur") + "/m²")
+    figures[3].metric("Highest", format_value(zones["value"].max(), "eur") + "/m²")
+
+    # Only the Planungsraum mean can be combined with the other maps, which work per area.
+    if not means.empty:
+        overlays.append(
+            Overlay(
+                "bodenrichtwert",
+                "Bodenrichtwert",
+                f"{label}, Planungsraum mean",
+                "eur",
+                "plr",
+                means[["area_id", "value"]],
+                f"{BRW_SOURCE} · {labels[code]} zones, mean weighted by area per Planungsraum",
+                "Reds",
+            )
+        )
+
+    if show_map:
+        if mode == BRW_MODES[0]:
+            edges = quantile_bins(zones["value"])
+            collection = feature_collection(
+                zones[["area_id", "name", "bezirk", "geometry"]],
+                zones[["area_id", "value"]],
+                edges,
+                "Reds",
+                0.8,
+                "eur",
+                label,
+                tooltips=zone_tooltips(zones),
+            )
+            layers = [
+                choropleth_layer(collection, "brw_fill", stroked=False),
+                outline_layer(bezirk_areas, "brw_bezirke"),
+            ]
+            legend = "€/m² of land"
+        elif means.empty:
+            st.info("No Planungsraum has a zone with this Nutzung.")
+            layers, edges, legend = [], [], ""
+        else:
+            edges = quantile_bins(means["value"])
+            tooltips = {
+                row.area_id: f"Mean Bodenrichtwert: {format_value(row.value, 'eur')}/m²"
+                f"<br/>{int(row.zones)} zones"
+                for row in means.itertuples(index=False)
+            }
+            layers = [
+                choropleth_layer(
+                    feature_collection(
+                        plr_areas,
+                        means[["area_id", "value"]],
+                        edges,
+                        "Reds",
+                        0.75,
+                        "eur",
+                        label,
+                        tooltips=tooltips,
+                    ),
+                    "brw_plr_fill",
+                ),
+                outline_layer(bezirk_areas, "brw_plr_bezirke"),
+            ]
+            legend = "€/m² of land, mean per Planungsraum"
+        if layers:
+            focus = focus_layer(plr_areas, focus_plr, "brw_focus")
+            if focus is not None:
+                layers.append(focus)
+            st.pydeck_chart(
+                deck(layers, view_state=focus_view(plr_areas, focus_plr)),
+                height=560,
+                key="brw_map",
+            )
+            st.html(legend_html(edges, "Reds", "eur", legend))
+    st.caption(f"{BRW_SOURCE} · grey: no zone of this Nutzung")
+
+    if means.empty:
+        return
+    table = means.merge(plr_areas[["area_id", "name", "bezirk"]], on="area_id", how="left")
+    table = table[["name", "bezirk", "value", "zones"]].sort_values(
+        ["value", "name"], ascending=[False, True]
+    )
+    st.dataframe(
+        table,
+        hide_index=True,
+        use_container_width=True,
+        column_config={
+            "name": st.column_config.TextColumn("Planungsraum"),
+            "bezirk": st.column_config.TextColumn("Bezirk"),
+            "value": st.column_config.NumberColumn("Mean €/m²", format="%.0f"),
+            "zones": st.column_config.NumberColumn("Zone parts", format="%d"),
+        },
+    )
+
+
 @st.cache_data(ttl=3600)
 def qualification_estimates() -> pd.DataFrame:
     """Planungsraum qualification shares, blended with local turnout."""
@@ -1760,6 +2047,8 @@ def render_qualifications(show_map: bool) -> None:
     milieuschutz_tab,
     qualifications_tab,
     prices_tab,
+    mietspiegel_tab,
+    bodenrichtwerte_tab,
 ) = st.tabs(
     [
         "People",
@@ -1771,6 +2060,8 @@ def render_qualifications(show_map: bool) -> None:
         "Milieuschutz",
         "Qualifications",
         "Prices",
+        "Mietspiegel",
+        "Bodenrichtwerte",
     ],
     on_change="rerun",
     key="map_tab",
@@ -1795,6 +2086,10 @@ with qualifications_tab:
     render_qualifications(bool(qualifications_tab.open))
 with prices_tab:
     render_prices(bool(prices_tab.open))
+with mietspiegel_tab:
+    render_mietspiegel(bool(mietspiegel_tab.open))
+with bodenrichtwerte_tab:
+    render_bodenrichtwerte(bool(bodenrichtwerte_tab.open))
 
 
 def _on_plr(overlay: Overlay) -> pd.DataFrame:

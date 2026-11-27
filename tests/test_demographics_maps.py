@@ -129,6 +129,7 @@ def test_focus_view_and_layer_use_the_named_area():
 def test_format_value_and_legend():
     assert format_value(1.234, "pp") == "+1.2 pp"
     assert format_value(4210, "eur") == "4.210 €"
+    assert format_value(7.3, "eur_cents") == "7,30 €"
     assert format_value(11226.8, "rate") == "11.227"
     assert format_value(None, "pct") == "no data"
     legend = legend_html([0, 10, 20], "Greens", "pct", "Children")

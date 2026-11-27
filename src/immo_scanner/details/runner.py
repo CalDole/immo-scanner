@@ -39,6 +39,8 @@ log = logging.getLogger(__name__)
 
 BROWSER_SOURCES = {"immoscout24", "immowelt", "neubaukompass"}
 BLOCK_MARKERS = ("captcha-delivery.com", "Ich bin kein Roboter", "challenge-platform")
+# A loaded page can still embed the captcha script. These mean the exposé rendered.
+LOADED_MARKERS = {"immowelt": iw.STORE_ID}
 # Sources that store a full exposé next to the shared listing_details row.
 EXPOSE_MODELS: dict[str, type] = {
     "immoscout24": Immoscout24Expose,
@@ -52,6 +54,14 @@ EXPOSE_MODELS: dict[str, type] = {
 
 class DetailsBlocked(RuntimeError):
     pass
+
+
+def is_challenge(source: str, html: str) -> bool:
+    """True when the page is a captcha rather than a rendered exposé."""
+    loaded = LOADED_MARKERS.get(source)
+    if loaded is not None and loaded in html:
+        return False
+    return any(marker in html for marker in BLOCK_MARKERS)
 
 
 @dataclass
@@ -255,9 +265,9 @@ def _browser_fetcher(settings: Settings, source: str) -> Iterator[Fetcher]:
 
         def fetch(url: str) -> str:
             html = browser.goto(url)
-            if any(marker in html for marker in BLOCK_MARKERS):
+            if is_challenge(source, html):
                 solved = browser.wait_for_human(
-                    lambda: not any(m in browser.page.content() for m in BLOCK_MARKERS),
+                    lambda: not is_challenge(source, browser.page.content()),
                     f"{source} shows a captcha",
                 )
                 if not solved:
